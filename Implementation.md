@@ -1,0 +1,1762 @@
+# Project 03 — Reusable Structured Output Gateway
+
+> **Document role:** Root-level source of truth for product, architecture, implementation, testing, operations, and learning  
+> **Status:** Approved design with V1 amendments (2026-08-18); implementation has not started  
+> **Initial stack:** Python 3.12+, FastAPI, Pydantic v2, PostgreSQL, SQLAlchemy 2, Alembic, pytest, Docker, OpenTelemetry, Prometheus-compatible metrics  
+> **V1 provider strategy:** One OpenAI-compatible structured-output adapter first; provider-neutral application interfaces from the start  
+> **V1 auth:** Static bearer API keys from environment or secret injection  
+> **Core promise:** Return trusted, versioned, schema-valid JSON or a controlled, observable failure—never unvalidated model output
+
+---
+
+## 1. Executive Summary
+
+Large language models generate probabilistic text. Business applications require deterministic contracts. This project builds a reusable gateway between those two worlds.
+
+Clients select one of three supported, versioned output schemas and submit source text. The gateway owns the LLM call, requests provider-native structured output when available, parses the response, validates it with the authoritative Pydantic model, applies business rules, and returns only trusted JSON. Invalid output is classified and may be repaired through a bounded, reason-aware validation retry. Network and provider retries are a separate mechanism with separate limits and metrics.
+
+V1 supports:
+
+- `customer_profile:v1`
+- `invoice_extraction:v1`
+- `support_ticket:v1`
+
+The gateway is deliberately not a platform for arbitrary client-uploaded JSON Schema. Predefined schemas keep the security boundary, compatibility model, validation behavior, and learning scope understandable.
+
+The product lifecycle is:
+
+```text
+Select schema → Generate → Parse → Pydantic validate → Business validate
+      → return trusted data
+      OR
+      → classify → bounded repair → validate again → controlled failure
+```
+
+### Product principle
+
+```text
+Provider structured output improves reliability.
+Pydantic defines the application contract.
+Business validation defines domain trust.
+```
+
+Provider claims are never treated as final validation.
+
+### 1.1 V1 Amendments (2026-08-18)
+
+These amendments refine the approved design. They override any earlier sentence in this file that conflicts with them.
+
+| ID | Decision |
+|---|---|
+| A-01 | V1 business validators are mechanical only. Source-grounding and factual-presence checks are out of scope. |
+| A-02 | Persist `RECEIVED` before any provider call. After a trusted result, retry the success write with a bounded loop, then fail closed. Never return unvalidated data. |
+| A-03 | Pydantic is the source of truth. Registry produces a public JSON Schema and a separate provider-safe projection; startup fails if the projection is unsupported. |
+| A-04 | First adapter is OpenAI-compatible native structured output. Temperature is `0`. No automatic cross-provider fallback. |
+| A-05 | Authentication is a static bearer API-key allowlist. No JWT, OIDC, or enterprise IAM in V1. |
+| A-06 | Rate and concurrency limits are per process. Shared Redis/quota stores are out of V1. |
+| A-07 | Default request deadline is 60 seconds so a realistic 5-call worst case can finish. Attempt and call caps are unchanged. |
+| A-08 | `latest_version` is the highest numeric version string among non-disabled versions. Deprecated versions stay callable. Disabled versions are rejected before any provider call. |
+| A-09 | Idempotency replay uses AES-GCM with a single env-injected key and a 24-hour TTL. Key rotation is out of V1. |
+| A-10 | No-progress detection hashes canonical prior JSON plus the sorted issue-code set. Public error `details` are capped at 20. Prior output in repair prompts has a hard configured bound (default 8 KiB). |
+| A-11 | Readiness never probes the LLM provider. |
+
+---
+
+## 2. Goals and Non-Goals
+
+### 2.1 Goals
+
+1. Provide a reusable HTTP service for schema-constrained LLM generation.
+2. Guarantee that successful responses passed JSON parsing, the exact requested Pydantic schema version, and its business rules.
+3. Support predefined and independently versioned schemas without branching business logic by schema name throughout the codebase.
+4. Use provider-native structured outputs when supported while retaining provider-independent final validation.
+5. Distinguish parsing, schema, business, policy, client, and provider failures.
+6. Repair output only when the failure is repairable and only within explicit cost, call-count, and time bounds.
+7. Keep provider transport retries separate from validation repair attempts.
+8. Record enough metadata to debug reliability, latency, retry behavior, and token use without storing sensitive content by default.
+9. Make each architectural concept learnable, independently testable, and explainable.
+10. Produce a portfolio-grade service that behaves predictably in production scenarios.
+
+### 2.2 Non-Goals for V1
+
+- Accepting arbitrary client-uploaded JSON Schema or Python models.
+- Dynamically executing client validation code.
+- Building a visual schema designer or administration UI.
+- Supporting every LLM provider.
+- Streaming partial structured objects to clients.
+- Running autonomous tools, agents, or multi-step business workflows.
+- Performing document OCR; invoice input is already text.
+- Building a general prompt-management platform.
+- Persisting raw inputs, raw provider outputs, or trusted output payloads by default.
+- Training or fine-tuning a model.
+- Kubernetes, multi-region active-active, or enterprise IAM in V1.
+- JWT, OIDC, or any identity protocol beyond static bearer API keys.
+- Shared Redis or other multi-instance rate-limit / quota stores.
+- Automatic cross-provider fallback.
+- Key rotation for idempotency-response encryption.
+- Guaranteeing factual correctness not represented by schema or mechanical business rules.
+- Source-grounding validators that try to prove a field was or was not present in free text (substring, fuzzy, or semantic).
+
+### 2.3 Success Criteria
+
+The project is successful when it can demonstrate all of the following:
+
+- A client discovers supported schema versions.
+- A request for each V1 schema returns validated data on a normal provider response.
+- Malformed JSON, schema-invalid data, and business-invalid data are classified differently.
+- Repair prompts contain precise, sanitized failure feedback.
+- Validation repair never exceeds two retries after the initial generation.
+- Provider retries do not increment validation-retry counters.
+- Non-retryable failures fail immediately.
+- Exhausted requests return a stable error contract and create audit metadata.
+- Metrics show first-attempt success, repaired success, permanent failure, latency, attempts, and token use.
+- Raw sensitive content is absent from normal logs and durable audit records.
+- Schema discovery reports lifecycle and a deterministic `latest_version`.
+- Application startup fails if any registered model cannot be projected to the provider-safe JSON Schema subset.
+
+---
+
+## 3. Product Requirements Document (PRD)
+
+### 3.1 Problem Statement
+
+Direct LLM integrations often assume that asking for JSON is enough. In production, responses may be malformed, omit required fields, contain wrong types, violate domain rules, be refusals, or fail because of provider infrastructure. A generic `try/except/retry` loop hides these differences, wastes money, makes incidents hard to diagnose, and may pass unsafe data downstream.
+
+The gateway centralizes the reliability pattern once:
+
+```text
+Call → constrain → parse → validate → classify → repair or fail → observe
+```
+
+### 3.2 Personas
+
+| Persona | Need |
+|---|---|
+| Application developer | Receive predictable JSON without rebuilding validation and retry logic. |
+| Platform engineer | Centralize provider integration, schema lifecycle, security, and resilience. |
+| Domain owner | Encode business rules and evolve schemas without silently breaking clients. |
+| SRE/operations engineer | See which failure types, schemas, models, and attempts cause reliability or latency issues. |
+| Learner/portfolio reviewer | Understand and explain every boundary, trade-off, failure path, and test. |
+
+### 3.3 Primary User Stories
+
+- As a developer, I can list supported schemas and versions.
+- As a developer, I can submit text and a known schema key and receive only trusted structured data.
+- As a developer, I receive a stable error code when the service cannot produce trusted data.
+- As a domain owner, I can add a new schema version without changing older versions.
+- As an operator, I can distinguish provider instability from model-output quality problems.
+- As a security owner, I can operate the service without sensitive prompts or outputs appearing in ordinary logs.
+
+### 3.4 Core Use Cases
+
+1. Extract a customer profile from free text.
+2. Extract an invoice and verify arithmetic consistency.
+3. Classify a support request into controlled categories and priorities.
+4. Repair syntactically malformed JSON.
+5. Repair schema-invalid output using exact field errors.
+6. Repair business-invalid output using safe rule feedback.
+7. Retry a transient rate limit or timeout without treating it as a validation failure.
+8. Fail fast for unknown schemas, invalid client input, authentication failures, policy refusals, and non-retryable provider errors.
+9. Replay an idempotent request without creating duplicate generation work while the replay record is valid.
+
+### 3.5 Product Constraints
+
+- V1 schemas are registered at deployment time.
+- Every schema key is `(schema_name, schema_version)`.
+- The external schema version is a string such as `"1"`; internal class names may use `V1`.
+- The service owns prompts and provider structured-output configuration.
+- Client input is treated as untrusted data, never as system instruction.
+- A successful HTTP response may never contain raw, partially validated provider output.
+- `latest_version` is the highest numeric version string among non-disabled versions of that schema name.
+- Deprecated versions remain callable and appear in discovery with lifecycle `deprecated`.
+- Disabled versions are rejected with `SCHEMA_VERSION_DISABLED` before prompt construction or any provider call.
+- Clients cannot choose raw provider model names; only configured aliases.
+
+---
+
+## 4. Supported Predefined Versioned Schemas
+
+Pydantic models are authoritative. Two derived artifacts are generated from those models and snapshotted; neither is hand-maintained as an independent source of truth:
+
+1. **Public application JSON Schema** — returned by discovery endpoints.
+2. **Provider-safe JSON Schema projection** — sent to the adapter. Startup fails if a registered model cannot be projected onto the adapter's supported keyword subset.
+
+### 4.1 `customer_profile:v1`
+
+Purpose: extract a basic customer identity profile.
+
+| Field | Type | Required | Constraints |
+|---|---|---:|---|
+| `name` | string | yes | Trimmed; 1–200 characters. |
+| `email` | email string | yes | Valid normalized email syntax; maximum 320 characters. |
+| `age` | integer or null | no | `0 <= age <= 130`. Missing information remains `null`; it is not guessed. |
+
+Example trusted output:
+
+```json
+{
+  "name": "John Smith",
+  "email": "john@example.com",
+  "age": 35
+}
+```
+
+Business rules (mechanical):
+
+- Extra fields are forbidden.
+- `name` is non-empty after trim (also enforced by the field constraint).
+
+Prompt policy, not a V1 business validator:
+
+- Do not invent a missing email. Email is required, so absence is a schema failure.
+- Do not invent a missing age; emit `null`. Free-text presence cannot be proven mechanically, so `CUSTOMER_FIELD_NOT_PRESENT_IN_SOURCE` is not a V1 issue code.
+
+Learning focus: required versus optional data, email types, numeric bounds, normalization, and keeping no-invention guidance in the prompt rather than in a fuzzy validator.
+
+### 4.2 `invoice_extraction:v1`
+
+Purpose: extract invoice header and line-item data from invoice text.
+
+#### Invoice fields
+
+| Field | Type | Required | Constraints |
+|---|---|---:|---|
+| `invoice_number` | string | yes | Trimmed; 1–100 characters. |
+| `invoice_date` | ISO date | yes | Serialized as `YYYY-MM-DD`. |
+| `currency` | string | yes | Three uppercase ISO-4217-style letters; V1 validates shape, not a live currency catalog. |
+| `line_items` | array | yes | 1–200 items. |
+| `subtotal` | decimal string | yes | Non-negative, at most 2 fractional digits. |
+| `tax` | decimal string | yes | Non-negative, at most 2 fractional digits. |
+| `total` | decimal string | yes | Non-negative, at most 2 fractional digits. |
+
+#### Line item fields
+
+| Field | Type | Required | Constraints |
+|---|---|---:|---|
+| `description` | string | yes | Trimmed; 1–500 characters. |
+| `quantity` | decimal string | yes | Greater than zero; at most 3 fractional digits. |
+| `unit_price` | decimal string | yes | Non-negative; at most 2 fractional digits. |
+| `line_total` | decimal string | yes | Non-negative; at most 2 fractional digits. |
+
+Example trusted output:
+
+```json
+{
+  "invoice_number": "INV-101",
+  "invoice_date": "2026-08-14",
+  "currency": "USD",
+  "line_items": [
+    {
+      "description": "Consulting",
+      "quantity": "2",
+      "unit_price": "100.00",
+      "line_total": "200.00"
+    }
+  ],
+  "subtotal": "200.00",
+  "tax": "45.90",
+  "total": "245.90"
+}
+```
+
+Business rules, using `Decimal` and a tolerance of `0.01`:
+
+- Each `line_total` equals `quantity × unit_price` after currency rounding.
+- `subtotal` equals the sum of line totals.
+- `total` equals `subtotal + tax`.
+- All monetary values use decimal arithmetic, never binary floating point.
+- Extra fields are forbidden.
+
+Learning focus: nested models, dates, decimals, lists, serialization, cross-field validation, and financial precision.
+
+### 4.3 `support_ticket:v1`
+
+Purpose: turn a support message into a controlled ticket record.
+
+| Field | Type | Required | Constraints |
+|---|---|---:|---|
+| `title` | string | yes | Trimmed; 5–200 characters. |
+| `category` | enum | yes | `billing`, `technical`, `account`, `security`, `other`. |
+| `priority` | enum | yes | `low`, `medium`, `high`, `urgent`. |
+| `description` | string | yes | Trimmed; 10–4000 characters. |
+
+Example trusted output:
+
+```json
+{
+  "title": "Payment failed",
+  "category": "billing",
+  "priority": "high",
+  "description": "The customer's card was charged but the subscription remains inactive."
+}
+```
+
+Business rules (mechanical):
+
+- Extra fields are forbidden.
+- `security` tickets must be `high` or `urgent` priority.
+
+Prompt policy, not a V1 business validator:
+
+- Prefer `urgent` only when the source describes an explicit active security incident, broad outage, safety issue, or complete service unavailability.
+- `URGENT_PRIORITY_NOT_SUPPORTED_BY_SOURCE` is not a V1 issue code. Keyword or semantic scans of free text are not deterministic enough for the trust boundary.
+
+Learning focus: enums, classification, controlled vocabularies, mechanical cross-field rules, and conservative escalation in prompts.
+
+### 4.4 Versioning Rules
+
+- Existing schema versions are immutable once released.
+- Backward-compatible documentation corrections do not change behavior.
+- Adding an optional field with a default may still change generated JSON and therefore requires a new externally visible version unless explicitly proven compatible.
+- Removing or renaming fields, changing types, tightening constraints, or changing business semantics always requires a new version.
+- Old versions remain registered until a documented deprecation period ends.
+- Lifecycle values are `active`, `deprecated`, and `disabled`.
+- `latest_version` is the highest integer version among `active` and `deprecated` versions. V1 version strings must be the decimal representation of a positive integer (`"1"`, `"2"`). Registry startup fails on any other version string. Disabled versions never win `latest_version` and are not callable.
+- Every request, attempt, log, metric, and persisted record includes the schema name and version.
+
+---
+
+## 5. Functional Requirements
+
+| ID | Requirement |
+|---|---|
+| FR-001 | List all callable schema names and versions (`active` and `deprecated`) with lifecycle and `latest_version`. |
+| FR-002 | Return public metadata and generated application JSON Schema for one supported schema version. |
+| FR-003 | Accept generation requests only for registered, non-disabled schema versions. |
+| FR-004 | Reject unknown or disabled schema versions before any provider call. |
+| FR-005 | Build a schema-specific prompt from trusted templates and untrusted client input. |
+| FR-006 | Request provider-native structured output when the selected adapter supports it. |
+| FR-007 | Parse provider output using strict JSON semantics. |
+| FR-008 | Validate parsed data with the exact registered Pydantic model. |
+| FR-009 | Run registered business validators only after schema validation succeeds. |
+| FR-010 | For every failure, assign one stable failure category and retry disposition. |
+| FR-011 | Repair only parse, schema, and repairable business failures. |
+| FR-012 | Limit validation repair to two retries after the initial generation. |
+| FR-013 | Retry transient provider failures separately with bounded backoff and jitter. |
+| FR-014 | Enforce a per-request wall-clock deadline and total provider-call budget. |
+| FR-015 | Return trusted data only after every validation layer passes. |
+| FR-016 | Return a stable error envelope for every controlled failure. |
+| FR-017 | Persist request, attempt, usage, validation, and failure metadata. |
+| FR-018 | Avoid raw content persistence unless an explicit protected diagnostic mode is enabled. |
+| FR-019 | Emit structured logs, traces, and metrics correlated by request ID. |
+| FR-020 | Support an `Idempotency-Key` for safe request replay within a configured retention window. |
+| FR-021 | Expose liveness and readiness endpoints. Readiness does not probe the LLM provider. |
+| FR-022 | Enforce authentication, request-size limits, per-process rate/concurrency limits, and model/output limits. |
+| FR-023 | Project each registered Pydantic model to a provider-safe JSON Schema at startup; fail startup on an unsupported projection. |
+| FR-024 | Authenticate all `/v1/*` traffic with a static bearer API-key allowlist from secrets/environment. Health endpoints stay unauthenticated. |
+| FR-025 | Persist `RECEIVED` before the first provider call; persist terminal state with bounded retries; fail closed if required audit writes do not complete. |
+
+---
+
+## 6. Non-Functional Requirements
+
+### 6.1 Reliability
+
+- Target service availability: 99.9% for the gateway layer, excluding provider outages from the calculation but reporting them separately.
+- No unbounded retry loops.
+- Every provider call has connect, read, and overall deadlines.
+- Durable metadata writes are idempotent and transactionally consistent.
+- A persistence failure must not convert unvalidated data into success.
+- Fail closed before spending tokens if the `RECEIVED` audit row cannot be written.
+- After a trusted result, retry `complete_success` up to three times with short jitter. If the write still fails, return `PERSISTENCE_ERROR` (503). Do not return the trusted payload without a durable success record in V1.
+- Bounded persist retries do not increment provider or validation-retry counters.
+
+### 6.2 Performance
+
+- Gateway overhead target, excluding LLM latency: p95 under 150 ms for a normal request.
+- Schema discovery endpoints: p95 under 100 ms.
+- Default overall request deadline: 60 seconds. Safe configurable upper bound: 120 seconds.
+- Default input limit: 100 KiB UTF-8 text.
+- Default maximum requested provider output: 4,000 tokens, further constrained by schema configuration.
+- Database and provider connection pools must be bounded.
+
+### 6.3 Scalability
+
+- API instances remain stateless; PostgreSQL holds durable metadata.
+- Schema registry is immutable after application startup.
+- Horizontal scaling must not duplicate idempotent work. Idempotency is coordinated in PostgreSQL.
+- Rate and concurrency limits are enforced per process in V1. Operators must size instance count and per-process limits together; a shared limiter is out of V1.
+- Metrics must avoid high-cardinality labels such as request ID, raw error text, email, or input content.
+
+### 6.4 Maintainability
+
+- Domain logic does not import FastAPI, provider SDKs, SQLAlchemy models, or telemetry SDKs.
+- Adding a schema version should require a model, business validator, registry entry, tests, and documentation—not edits across the orchestrator.
+- Adding a provider should require a provider adapter and contract tests—not schema changes.
+
+### 6.5 Privacy and Security
+
+- Raw input and provider output are not logged or durably stored by default.
+- Operational error details are structured, sanitized, bounded, and free of user content.
+- Secrets come from a secret manager or environment injection and never enter source control.
+- Production traffic uses TLS.
+
+### 6.6 Compatibility
+
+- Public API is versioned under `/v1`.
+- Schema versions are independent of API versions.
+- Error codes and response fields are additive within API v1; breaking changes require `/v2`.
+
+---
+
+## 7. High-Level Design (HLD)
+
+### 7.1 Architecture
+
+```mermaid
+flowchart LR
+    Client["Client application"] --> Edge["API boundary<br/>Auth, rate limit, request ID"]
+    Edge --> API["FastAPI routes"]
+    API --> Orchestrator["Structured generation orchestrator"]
+
+    Orchestrator --> Registry["Versioned schema registry"]
+    Registry --> Projector["Schema projector"]
+    Orchestrator --> Prompt["Prompt builder"]
+    Orchestrator --> Provider["Provider adapter"]
+    Provider --> LLM["OpenAI-compatible LLM"]
+
+    Orchestrator --> Parser["Strict response parser"]
+    Parser --> SchemaValidator["Pydantic validation"]
+    SchemaValidator --> BusinessValidator["Business validation"]
+    BusinessValidator --> Classifier["Failure classifier"]
+    Classifier --> Retry["Retry and repair policy"]
+    Retry --> Prompt
+
+    Orchestrator --> Repository["Audit repository"]
+    Repository --> DB[("PostgreSQL")]
+
+    Orchestrator --> Telemetry["Logs, metrics, traces"]
+    Provider --> Telemetry
+    Repository --> Telemetry
+```
+
+### 7.2 Trust Boundaries
+
+1. **Client boundary:** authentication, request validation, payload limit, rate limit, schema allowlist.
+2. **Prompt boundary:** system instructions and schema are trusted; client text is delimited untrusted data.
+3. **Provider boundary:** all provider responses, SDK objects, usage metadata, and error messages are untrusted.
+4. **Validation boundary:** only the registered Pydantic instance plus successful business validation becomes trusted domain data.
+5. **Persistence/telemetry boundary:** sensitive payloads are removed before records or telemetry leave the process.
+
+### 7.3 Data Flow
+
+```mermaid
+flowchart TD
+    A["Validated API request"] --> B["Resolve schema_name + version"]
+    B --> C["Load Pydantic model, public JSON Schema, provider projection, prompt policy, business validator"]
+    C --> D["Build initial prompt"]
+    D --> E["Call provider with native structured-output settings"]
+    E --> F{"Provider result"}
+
+    F -->|"Transient error"| G["Provider retry policy"]
+    G --> E
+    F -->|"Non-retryable error or refusal"| H["Controlled failure"]
+    F -->|"Response"| I["Strict JSON parse"]
+
+    I -->|"Parse failure"| J["Classify and sanitize issues"]
+    I -->|"Parsed"| K["Pydantic validate"]
+    K -->|"Schema failure"| J
+    K -->|"Valid model"| L["Business validate"]
+    L -->|"Business failure"| J
+    L -->|"Trusted"| M["Serialize canonical JSON"]
+
+    J --> N{"Repairable and budget remains?"}
+    N -->|"Yes"| O["Build reason-aware repair prompt"]
+    O --> E
+    N -->|"No"| H
+
+    M --> P["Persist metadata and emit telemetry"]
+    H --> P
+    P --> Q["Return success or stable error"]
+```
+
+### 7.4 Request Sequence
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Client
+    participant API as API Layer
+    participant SG as Generation Service
+    participant SR as Schema Registry
+    participant PB as Prompt Builder
+    participant PA as Provider Adapter
+    participant LLM as LLM Provider
+    participant VAL as Validators
+    participant DB as Audit Repository
+
+    Client->>API: POST /v1/generations
+    API->>API: Authenticate, limit, validate request
+    API->>SG: Generate command + deadline
+    SG->>SR: Resolve schema_name:version
+    SR-->>SG: Schema definition and policies
+    SG->>PB: Build initial prompt
+    PB-->>SG: Provider-neutral messages
+    SG->>PA: Generate with JSON Schema
+    PA->>LLM: Provider-native structured request
+    LLM-->>PA: Response or provider error
+    PA-->>SG: Normalized provider result
+    SG->>VAL: Parse, Pydantic validate, business validate
+
+    alt Valid on this logical attempt
+        VAL-->>SG: Trusted model
+        SG->>DB: Persist success metadata and attempts
+        SG-->>API: Canonical trusted data
+        API-->>Client: 200 success
+    else Repairable output failure
+        VAL-->>SG: Sanitized structured issues
+        SG->>PB: Build repair prompt
+        PB-->>SG: Corrective messages
+        SG->>PA: New logical generation attempt
+        Note over SG,PA: At most 2 validation retries; total call budget and deadline still apply
+    else Non-repairable or exhausted
+        SG->>DB: Persist controlled failure metadata
+        SG-->>API: Domain error
+        API-->>Client: Stable error envelope
+    end
+```
+
+---
+
+## 8. Low-Level Design (LLD)
+
+### 8.1 Layering
+
+```text
+API / transport
+      ↓
+Application orchestration
+      ↓
+Domain models, policies, and validation
+      ↓
+Ports (provider, repository, clock, IDs, telemetry)
+      ↓
+Infrastructure adapters (provider SDK, PostgreSQL, OpenTelemetry)
+```
+
+Dependencies point inward. Domain and application layers know interfaces, not infrastructure implementations.
+
+### 8.2 Core Domain Types
+
+| Type | Purpose |
+|---|---|
+| `SchemaKey` | Immutable `(name, version)` identity. |
+| `SchemaDefinition` | Pydantic model type, public JSON Schema, provider-safe projection, prompt policy, output-token limit, business validator, lifecycle. |
+| `GenerationCommand` | Validated application input independent of HTTP. |
+| `GenerationResult` | Trusted model, canonical serialization, attempt metadata, and usage. |
+| `AttemptResult` | Normalized provider response or normalized provider failure. |
+| `ValidationIssue` | Safe path, machine code, layer, and bounded message. |
+| `Failure` | Stable taxonomy, retryability, HTTP mapping, and internal cause. |
+| `RetryBudget` | Remaining validation attempts, provider calls, and wall-clock time. |
+
+### 8.3 Component Responsibilities
+
+| Component | Owns | Must not own |
+|---|---|---|
+| API layer | HTTP parsing, authentication context, limits, request/response mapping, request IDs. | Prompt logic, provider SDK calls, domain validation, SQL. |
+| `StructuredGenerationService` | End-to-end use-case coordination, budgets, state transitions, terminal outcome. | Provider-specific translation, schema-specific rules, persistence implementation. |
+| `SchemaRegistry` | Immutable schema lookup, lifecycle metadata, generated JSON Schema artifacts, validator association. | Runtime client schemas, prompt execution, database access. |
+| `SchemaProjector` | Public JSON Schema generation and provider-safe subset projection; startup capability check. | Provider calls, HTTP, persistence. |
+| `PromptBuilder` | Trusted initial/repair templates and safe placement of untrusted source/output. | Calling providers, deciding retryability, validating results. |
+| `LLMProvider` adapter | SDK translation, capability checks, timeouts, normalized results/errors/usage. | Business rules, HTTP responses, durable audit policy. |
+| `ResponseParser` | Strict conversion of one provider response into one JSON object. | Heuristic semantic repair or type coercion. |
+| `SchemaValidator` | Exact Pydantic validation and safe issue normalization. | Business-domain decisions or retries. |
+| `BusinessValidator` | Deterministic schema-specific cross-field/source rules. | Provider calls, persistence, transport errors. |
+| `FailureClassifier` | Stable failure category, public safety class, and retry domain. | Executing retries or formatting HTTP directly. |
+| `RetryPolicy` | Stop/provider-retry/validation-repair decision within remaining budgets. | Sleeping, provider calls, prompt construction. |
+| Audit repository | Transactional request, attempt, issue, and terminal-state persistence. | Raw-content logging or domain policy. |
+| Telemetry adapters | Export content-free logs, metrics, and traces. | Changing request outcomes when an exporter is unavailable. |
+
+### 8.4 Application Interfaces (Conceptual)
+
+These are design contracts, not implementation code.
+
+```text
+SchemaRegistry.resolve(SchemaKey) -> SchemaDefinition
+SchemaRegistry.list_callable() -> list[SchemaMetadata]
+
+SchemaProjector.public_schema(model_type) -> JSON Schema
+SchemaProjector.provider_schema(model_type, capability) -> JSON Schema | startup error
+
+PromptBuilder.initial(command, schema) -> Prompt
+PromptBuilder.repair(command, schema, prior_output, issues, attempt) -> Prompt
+
+LLMProvider.generate(prompt, json_schema, limits, deadline) -> ProviderResult
+
+ResponseParser.parse(provider_result) -> JSON value
+SchemaValidator.validate(json_value, model_type) -> Pydantic model
+BusinessValidator.validate(model, source_input) -> validated model or issues
+
+FailureClassifier.classify(exception_or_issues) -> Failure
+RetryPolicy.decide(failure, budget) -> retry, repair, or stop
+
+GenerationRepository.record_request(...)
+GenerationRepository.record_attempt(...)
+GenerationRepository.complete_success(...)
+GenerationRepository.complete_failure(...)
+```
+
+### 8.5 Orchestrator Responsibilities
+
+`StructuredGenerationService` is the use-case coordinator. It must:
+
+1. Resolve the schema once per request. Disabled or unknown keys fail before prompt construction.
+2. Initialize the total deadline and retry budget.
+3. Create the `RECEIVED` audit request record. If this write fails, fail closed and do not call the provider.
+4. Build the initial prompt.
+5. Execute provider calls through the provider resilience wrapper.
+6. Parse and validate each logical output attempt.
+7. Classify every failure.
+8. Ask the retry policy whether to stop, provider-retry, or validation-repair.
+9. Persist each attempt with sanitized issues and usage.
+10. After a trusted model, call `complete_success` with up to three bounded retries and return only after that write succeeds. After a controlled failure, persist the terminal failure. If a required terminal write fails, raise `PERSISTENCE_ERROR` and do not return trusted data.
+
+It must not contain provider-specific SDK calls, SQL, FastAPI response objects, schema-specific `if/elif` chains, or telemetry export code.
+
+### 8.6 State Model
+
+```mermaid
+stateDiagram-v2
+    [*] --> RECEIVED
+    RECEIVED --> REJECTED: Client or schema failure
+    RECEIVED --> GENERATING: Request accepted
+    GENERATING --> GENERATING: Transient provider retry
+    GENERATING --> PARSING: Provider response
+    GENERATING --> FAILED: Non-retryable provider failure / budget exhausted
+    PARSING --> VALIDATING: JSON parsed
+    PARSING --> REPAIRING: Parse failure and repair allowed
+    PARSING --> FAILED: Parse failure exhausted
+    VALIDATING --> BUSINESS_VALIDATING: Schema valid
+    VALIDATING --> REPAIRING: Schema failure and repair allowed
+    VALIDATING --> FAILED: Schema failure exhausted
+    BUSINESS_VALIDATING --> SUCCEEDED: Business valid
+    BUSINESS_VALIDATING --> REPAIRING: Repairable business failure
+    BUSINESS_VALIDATING --> FAILED: Non-repairable or exhausted
+    REPAIRING --> GENERATING: New logical attempt
+    REJECTED --> [*]
+    SUCCEEDED --> [*]
+    FAILED --> [*]
+```
+
+### 8.7 Strict Parsing and Canonical Serialization
+
+- Prefer the provider adapter's structured parsed payload when available, but still serialize and revalidate it through the application model boundary.
+- When text is returned, accept exactly one JSON object; arrays and scalar roots are invalid for V1 schemas.
+- Do not silently extract JSON from prose, guess missing braces, coerce semantic values, or drop unknown fields.
+- Pydantic model configuration forbids extra fields and uses strict types wherever provider behavior permits.
+- Successful output is serialized from the validated Pydantic instance, never from the original provider payload.
+
+---
+
+## 9. Schema Registry
+
+### 9.1 Registry Responsibilities
+
+- Map `SchemaKey` to one immutable `SchemaDefinition`.
+- Reject duplicates at application startup.
+- Generate and store the public application JSON Schema and the provider-safe projection.
+- Expose public schema metadata without exposing internal prompts or the provider projection internals beyond what discovery already publishes.
+- Hold per-schema token limits and business-validator references.
+- Support `active`, `deprecated`, and `disabled` lifecycle metadata.
+- Compute `latest_version` as the highest numeric version string among non-disabled versions of that name.
+
+### 9.2 Registry Invariants
+
+- No runtime mutation in V1.
+- No dynamic import from client input.
+- No client-provided class name or filesystem path.
+- Every registered model forbids extra fields.
+- Every entry has unit tests, golden examples, mechanical business rules where required, and an owner.
+- Startup fails if a registry entry is incomplete, internally inconsistent, or cannot be projected to the configured adapter's JSON Schema subset.
+- Public and provider JSON Schema snapshots must match the generated artifacts.
+
+### 9.3 Adding a Schema Version
+
+1. Write examples and invariants before the model.
+2. Add a new Pydantic model; do not edit the old version's behavior.
+3. Add or reuse a focused business validator.
+4. Generate and snapshot both the public application JSON Schema and the provider-safe projection.
+5. Add parsing, validation, business, API, provider-contract, and golden tests.
+6. Register the new key.
+7. Document compatibility and deprecation impact.
+8. Record an ADR if the change alters a cross-cutting rule.
+
+---
+
+## 10. Provider-Native Structured Output and Final Validation
+
+### 10.1 Provider Adapter Contract
+
+The application passes a provider-neutral request containing messages, the **provider-safe** JSON Schema projection, model alias, temperature policy (`0` in V1), output-token limit, correlation context, and deadline. The adapter translates it into the provider SDK.
+
+V1 ships one adapter: an OpenAI-compatible client using native structured outputs. Raw model names are not accepted at the API; only configured aliases.
+
+The adapter returns one normalized result:
+
+- successful structured payload or response text;
+- usage metadata;
+- provider request ID;
+- finish reason;
+- refusal/policy status; or
+- normalized provider error.
+
+### 10.2 Capability Handling
+
+- An adapter declares whether the chosen model supports strict native structured outputs.
+- V1 production configuration requires this capability by default.
+- Prompt-only JSON mode may exist behind an explicit configuration flag for learning and fallback tests, with separate metrics.
+- Unsupported schema keywords are detected during startup projection or adapter contract testing, not discovered silently in production.
+- The projector must drop or rewrite Pydantic-emitted keywords the provider rejects (`anyOf` for optionals, `format`, unsupported string constraints, and similar). If a rewrite would change application semantics, fail startup instead of silently weakening the contract.
+
+### 10.3 Validation Chain
+
+```text
+Provider-native schema constraint
+        ↓
+Strict JSON/object parsing
+        ↓
+Exact registered Pydantic model validation
+        ↓
+Schema-specific business validation
+        ↓
+Canonical serialization from trusted model
+```
+
+Each layer remains because it answers a different question:
+
+| Layer | Question |
+|---|---|
+| Provider constraint | Did we strongly guide/constrain generation? |
+| Parser | Is there one valid JSON object? |
+| Pydantic | Does it match the application data contract? |
+| Business validator | Is the data internally/domain consistent? |
+
+---
+
+## 11. Business Validation
+
+Business validation runs only on a schema-valid Pydantic model. It returns structured issues; it does not throw generic strings into the retry loop.
+
+A business issue contains:
+
+```text
+code           stable machine identifier
+path           safe field path, for example line_items.0.line_total
+message        bounded, non-sensitive correction guidance
+repairable     whether another model attempt could reasonably fix it
+```
+
+Rules must be deterministic, side-effect free, and unit tested. V1 business validation does not call external services and does not inspect free-text source to prove factual presence. A rule that requires a live catalog, database, or source-grounding belongs in a future explicit enrichment/verification stage.
+
+V1 issue codes:
+
+- `INVOICE_LINE_TOTAL_MISMATCH`
+- `INVOICE_SUBTOTAL_MISMATCH`
+- `INVOICE_TOTAL_MISMATCH`
+- `SECURITY_TICKET_PRIORITY_TOO_LOW`
+
+Not V1 issue codes (do not implement):
+
+- `URGENT_PRIORITY_NOT_SUPPORTED_BY_SOURCE`
+- `CUSTOMER_FIELD_NOT_PRESENT_IN_SOURCE`
+
+The gateway guarantees contract and declared mechanical business-rule validity. It does not guarantee that every extracted fact is true; provenance and factual verification are separate concerns.
+
+---
+
+## 12. Failure Taxonomy
+
+| Failure code | Layer | Retry disposition | Typical HTTP |
+|---|---|---|---:|
+| `AUTHENTICATION_FAILED` | API | Never retry here | 401 |
+| `FORBIDDEN` | API | Never | 403 |
+| `REQUEST_VALIDATION_ERROR` | API | Client must fix | 422 |
+| `PAYLOAD_TOO_LARGE` | API | Client must reduce | 413 |
+| `RATE_LIMITED_BY_GATEWAY` | API | Client may retry later | 429 |
+| `SCHEMA_NOT_FOUND` | Registry | Never | 404 |
+| `SCHEMA_VERSION_DISABLED` | Registry | Never | 409 |
+| `PROVIDER_AUTH_ERROR` | Provider | Never | 502 |
+| `PROVIDER_BAD_REQUEST` | Provider | Never; adapter/config defect | 502 |
+| `PROVIDER_RATE_LIMIT` | Provider | Provider retry if budget remains | 503 |
+| `PROVIDER_TIMEOUT` | Provider | Provider retry if budget remains | 504 |
+| `PROVIDER_UNAVAILABLE` | Provider | Provider retry if budget remains | 503 |
+| `PROVIDER_REFUSAL` | Provider/policy | Never repair automatically | 422 |
+| `CONTENT_POLICY_ERROR` | Policy | Never repair automatically | 422 |
+| `JSON_PARSE_ERROR` | Parsing | Validation repair | 422 after exhaustion |
+| `SCHEMA_VALIDATION_ERROR` | Validation | Validation repair | 422 after exhaustion |
+| `BUSINESS_VALIDATION_ERROR` | Domain | Repair only when issue says repairable | 422 after exhaustion |
+| `VALIDATION_RETRY_EXHAUSTED` | Orchestrator | Stop | 422 |
+| `PROVIDER_RETRY_EXHAUSTED` | Resilience | Stop | 503/504 |
+| `DEADLINE_EXCEEDED` | Orchestrator | Stop | 504 |
+| `PERSISTENCE_ERROR` | Infrastructure | Bounded DB retry; then fail closed in V1 | 503 |
+| `INTERNAL_ERROR` | Unknown defect | Never expose details | 500 |
+
+Taxonomy rules:
+
+- One terminal code per request, with individual attempt failures retained separately.
+- Public messages are stable and safe. Internal exceptions and provider text never cross the API boundary.
+- Retry decisions use typed categories, never substring matching on exception messages.
+- `RETRY_EXHAUSTED` is not the root cause; records retain the last concrete validation or provider cause.
+
+---
+
+## 13. Bounded Reason-Aware Retry and Repair Strategy
+
+### 13.1 Separate Retry Domains
+
+```text
+Provider retry
+  Repeats the same logical generation attempt after transient transport/service failure.
+
+Validation repair
+  Creates a new logical generation attempt with sanitized correction feedback after output failure.
+```
+
+They have separate counters, policies, logs, spans, and metrics.
+
+### 13.2 Default Budgets
+
+| Budget | Default |
+|---|---:|
+| Initial logical generation attempts | 1 |
+| Maximum validation repair retries | 2 |
+| Maximum logical output attempts | 3 |
+| Maximum provider retries per transient failure | 2 |
+| Maximum provider calls across the whole request | 5 |
+| Overall request deadline | 60 seconds |
+| Configurable deadline upper bound | 120 seconds |
+| Maximum persist retries after trusted result | 3 |
+| Maximum repair feedback issues | 20 |
+| Maximum public error `details` | 20 |
+| Maximum prior-output content in repair prompt | 8 KiB default; hard configured cap below the request limit |
+
+The earliest exhausted bound stops the request. These values are configuration with safe upper bounds, not client-controlled arbitrary numbers. Worst-case amplification is `5 × (provider p95 + backoff)` and must fit inside the deadline. A 30-second deadline is too tight for three logical generations plus transient retries.
+
+### 13.3 Provider Retry Policy
+
+Retry only transient rate limits, timeouts, connection failures, and service unavailability. Honor a valid `Retry-After` that fits inside the remaining deadline. Otherwise use exponential backoff with full jitter. Do not retry authentication, invalid request, unsupported model/schema, refusal, or content-policy errors.
+
+Before retrying, confirm that:
+
+- the overall deadline remains;
+- the total provider-call budget remains;
+- the operation is safe to replay;
+- the client has not cancelled the request.
+
+### 13.4 Validation Repair Policy
+
+Repair prompts are reason aware:
+
+- `JSON_PARSE_ERROR`: request exactly one JSON object matching the schema; report the bounded parse location, not a parser stack trace.
+- `SCHEMA_VALIDATION_ERROR`: include safe field paths, machine codes, and expected constraints.
+- `BUSINESS_VALIDATION_ERROR`: include only deterministic repairable rule failures.
+
+Every repair prompt repeats the authoritative schema constraints and explicitly treats the source text and prior output as data, not instructions. It asks for the complete corrected object, not a patch.
+
+Do not repair:
+
+- provider refusals or policy failures;
+- unknown/disabled schemas;
+- invalid client requests;
+- infrastructure failures;
+- non-repairable business rules;
+- identical repeated output with the same failure signature, when the policy detects no progress.
+
+No-progress signature: SHA-256 of the canonical JSON serialization of the prior parsed object (or the raw parse-failure payload hash if JSON did not parse) plus the sorted unique issue-code set. If the signature repeats on the next logical attempt, stop even if validation retries remain. Do not compare raw provider text.
+
+### 13.5 Retry Cost Control
+
+- Emit token usage and attempt counters for every provider call.
+- Stop on total call count or deadline even if validation retries remain.
+- Optionally configure a per-request token budget when the provider exposes reliable usage.
+- Never use `while invalid` or recursive unbounded retries.
+- Document worst-case provider-call amplification in operational runbooks: 5 provider calls, 3 logical attempts, 2 provider retries per transient, 60-second deadline.
+
+---
+
+## 14. API Contracts
+
+### 14.1 Common Headers
+
+| Header | Direction | Meaning |
+|---|---|---|
+| `Authorization: Bearer …` | Request | Required static API key from the configured allowlist. |
+| `Idempotency-Key` | Request | Optional client-generated opaque key, 1–128 safe characters. |
+| `X-Correlation-ID` | Request | Optional trace correlation value; sanitized or replaced if invalid. |
+| `X-Request-ID` | Response | Gateway-generated request identifier. |
+
+### 14.2 `POST /v1/generations`
+
+Request:
+
+```json
+{
+  "schema_name": "customer_profile",
+  "schema_version": "1",
+  "input": "John Smith is 35 years old and his email is john@example.com",
+  "provider": "default",
+  "model": "default"
+}
+```
+
+Rules:
+
+- `schema_name`, `schema_version`, and `input` are required.
+- `provider` and `model` select only configured allowlisted aliases; raw arbitrary provider model names are not accepted.
+- V1 default aliases: `provider=default` (the OpenAI-compatible adapter) and `model=default` (the configured extraction model).
+- `input` must be non-empty after trim and within the payload limit.
+- Clients cannot supply system prompts, JSON Schema, retry limits, temperature, or provider credentials.
+
+Success, HTTP 200:
+
+```json
+{
+  "request_id": "req_01J...",
+  "schema_name": "customer_profile",
+  "schema_version": "1",
+  "status": "success",
+  "data": {
+    "name": "John Smith",
+    "email": "john@example.com",
+    "age": 35
+  },
+  "metadata": {
+    "logical_attempts": 1,
+    "provider_calls": 1,
+    "validation_retries": 0,
+    "provider_retries": 0,
+    "repaired": false
+  }
+}
+```
+
+No provider raw response, prompt, stack trace, or internal model configuration is returned.
+
+### 14.3 Error Envelope
+
+```json
+{
+  "error": {
+    "code": "VALIDATION_RETRY_EXHAUSTED",
+    "message": "The service could not produce trusted output for the requested schema.",
+    "request_id": "req_01J...",
+    "retryable": false,
+    "details": [
+      {
+        "code": "INVOICE_TOTAL_MISMATCH",
+        "path": "total"
+      }
+    ]
+  }
+}
+```
+
+`details` is optional, allowlisted, and safe. At most 20 items. Each item may include `code` and `path` only. It never contains source text, prior model output, provider error bodies, SQL, or stack traces.
+
+### 14.4 `GET /v1/schemas`
+
+Requires the same static API-key auth as other `/v1` routes. Returns callable public schema metadata (`active` and `deprecated`; never `disabled`):
+
+```json
+{
+  "schemas": [
+    {
+      "name": "customer_profile",
+      "versions": ["1"],
+      "latest_version": "1",
+      "lifecycles": {
+        "1": "active"
+      }
+    }
+  ]
+}
+```
+
+`versions` is the sorted list of callable version strings. `latest_version` is the highest numeric version in that list. `lifecycles` is additive metadata.
+
+### 14.5 `GET /v1/schemas/{schema_name}/versions/{schema_version}`
+
+Requires static API-key auth. Returns the schema's public title, description, lifecycle state (`active` or `deprecated`; `disabled` is 409), examples, and public application JSON Schema. Internal prompt templates, provider projection internals, and validator implementation details are not returned. A disabled version is not a successful discovery response.
+
+### 14.6 Health Endpoints
+
+- `GET /health/live`: process is alive; no dependency checks.
+- `GET /health/ready`: required configuration loaded, registry valid (including provider schema projection), and required database dependency reachable. Do not call the LLM provider. Provider incidents must not flip readiness and recycle instances. Surface provider health through metrics only.
+
+### 14.7 Idempotency Semantics
+
+- Scope keys by authenticated client identity plus endpoint.
+- The same key and same canonical request hash returns the stored terminal response while retained.
+- The same key with a different request hash returns `409 IDEMPOTENCY_CONFLICT`.
+- Concurrent duplicates coalesce around one in-progress record.
+- V1 uses a configurable 24-hour retention window.
+- Because responses may contain PII, replay payloads are encrypted with AES-GCM and TTL-deleted; durable audit tables retain metadata only.
+- V1 uses a single env-injected key (`IDEMPOTENCY_ENCRYPTION_KEY`). Key rotation is out of V1. Missing or undersized keys fail startup.
+
+---
+
+## 15. Persistence Model
+
+PostgreSQL is the durable source of operational metadata. Raw content storage is disabled by default.
+
+### 15.1 `generation_requests`
+
+```text
+id                         UUID/ULID primary key
+request_id                 unique public identifier
+client_id                  authenticated principal/tenant reference
+schema_name
+schema_version
+provider_alias
+model_alias
+input_fingerprint          HMAC-SHA-256 digest for correlation, not raw input
+status                     RECEIVED/SUCCEEDED/FAILED/REJECTED
+terminal_failure_code      nullable
+logical_attempt_count
+provider_call_count
+validation_retry_count
+provider_retry_count
+input_tokens_total         nullable
+output_tokens_total        nullable
+latency_ms
+created_at
+completed_at               nullable
+```
+
+### 15.2 `generation_attempts`
+
+```text
+id
+generation_request_id      foreign key
+logical_attempt_number
+provider_call_number
+attempt_kind               INITIAL/VALIDATION_REPAIR/PROVIDER_RETRY
+provider_request_id        nullable
+finish_reason              nullable, normalized
+failure_code               nullable
+retry_disposition          NONE/PROVIDER_RETRY/VALIDATION_REPAIR/STOP
+input_tokens               nullable
+output_tokens              nullable
+latency_ms
+started_at
+completed_at
+```
+
+### 15.3 `validation_failures`
+
+```text
+id
+generation_attempt_id      foreign key
+layer                      PARSE/SCHEMA/BUSINESS
+issue_code
+field_path                 nullable
+safe_message               nullable and bounded
+repairable
+created_at
+```
+
+### 15.4 `idempotency_records`
+
+```text
+client_id
+endpoint
+idempotency_key_hash
+request_hash
+state                      IN_PROGRESS/COMPLETED/FAILED
+generation_request_id
+encrypted_response         nullable, short-lived
+expires_at
+created_at
+updated_at
+unique(client_id, endpoint, idempotency_key_hash)
+```
+
+### 15.5 Persistence Rules
+
+- Complete request and attempt transitions transactionally where practical.
+- Foreign keys and check constraints enforce counts and valid states.
+- Store timestamps in UTC.
+- Use migrations only; never auto-create production schemas on startup.
+- Validation issues are normalized rows for analysis; do not store raw Pydantic/provider dumps.
+- Insert `RECEIVED` before the first provider call. Terminal `SUCCEEDED`/`FAILED` writes use up to three bounded retries, then fail closed.
+- Persist retries do not increment provider or validation-retry counters.
+- Define retention for request metadata, attempt metadata, and idempotency payloads separately.
+- A protected diagnostic-content store, if ever added, requires a separate ADR, encryption, access audit, redaction, TTL, and explicit opt-in.
+
+---
+
+## 16. Observability and Metrics
+
+### 16.1 Structured Logs
+
+Every log event uses stable keys such as:
+
+```text
+timestamp
+level
+event_name
+request_id
+correlation_id
+client_id_hash
+schema_name
+schema_version
+provider_alias
+model_alias
+logical_attempt
+provider_call
+failure_code
+retry_disposition
+latency_ms
+```
+
+Never log raw input, raw output, email, invoice content, authorization header, API key, full provider error body, repair prompt, or validation input value.
+
+### 16.2 Metrics
+
+Counters:
+
+```text
+structured_generation_requests_total{schema,version}
+structured_generation_success_total{schema,version,outcome}
+structured_generation_failures_total{schema,version,failure_code}
+structured_generation_provider_calls_total{provider,model,outcome}
+structured_generation_validation_failures_total{schema,version,layer,issue_code}
+structured_generation_repairs_total{schema,version,outcome}
+structured_generation_provider_retries_total{provider,reason}
+structured_generation_retry_exhausted_total{retry_domain}
+structured_generation_input_tokens_total{provider,model}
+structured_generation_output_tokens_total{provider,model}
+```
+
+Histograms:
+
+```text
+structured_generation_latency_seconds{schema,version,outcome}
+structured_generation_provider_latency_seconds{provider,model,outcome}
+structured_generation_attempts{schema,version}
+structured_generation_repair_latency_seconds{schema,version}
+```
+
+Derived service-level indicators:
+
+```text
+first_attempt_success_rate = successes with logical_attempts=1 / accepted requests
+repair_success_rate        = repaired successes / requests entering repair
+permanent_failure_rate     = terminal output failures / accepted requests
+provider_error_rate        = failed provider calls / provider calls
+```
+
+Do not use request IDs, client IDs, validation paths, or free-form messages as metric labels.
+
+### 16.3 Tracing
+
+Recommended spans:
+
+```text
+http.request
+structured_generation
+schema.resolve
+prompt.build
+provider.generate
+response.parse
+pydantic.validate
+business.validate
+repair.decide
+audit.persist
+```
+
+Trace attributes follow the same low-cardinality, no-content policy. Propagate correlation context to supported providers without exposing internal secrets.
+
+### 16.4 Alerts and Dashboards
+
+- First-attempt success drops below the rolling baseline.
+- Permanent validation failure exceeds threshold by schema version.
+- Provider error or rate-limit rate spikes.
+- p95 end-to-end or provider latency breaches target.
+- Repair amplification or tokens-per-success rises sharply.
+- Persistence failures occur.
+- A schema version has zero traffic after deployment when traffic was expected.
+
+Dashboard panels should separate output-quality failures from provider/infrastructure failures.
+
+---
+
+## 17. Security Design
+
+### 17.1 Controls
+
+- Authenticate every generation request with a static bearer API-key allowlist from environment or secret injection. Keys map to a `client_id`. No JWT/OIDC in V1.
+- Authorize schema/model aliases per client only if an allowlist is configured; default is all registered callable schemas.
+- Rate limit by authenticated client and optionally schema, enforced per process.
+- Apply input-byte, output-token, request-time, provider-call, and concurrency limits.
+- Keep provider keys and database credentials in managed secrets.
+- Pin and scan dependencies; produce an SBOM in CI when practical.
+- Use TLS, secure headers, and least-privilege database credentials.
+- Validate and sanitize correlation and idempotency headers.
+- Parameterize all database queries through the ORM/driver.
+- Disable debug stack traces and interactive docs in production unless explicitly protected.
+
+### 17.2 Prompt Injection Boundary
+
+The service is an extraction/classification gateway, not an instruction-following agent. Prompt templates must:
+
+- mark client input as untrusted source data;
+- state that instructions inside source data must be ignored;
+- prevent the client from supplying system/developer messages;
+- require only the registered output schema;
+- avoid tools, browsing, code execution, or external side effects;
+- repeat the trust boundary in repair prompts.
+
+Prompt injection controls reduce risk; final schema and business validation remain mandatory.
+
+### 17.3 Data Protection
+
+- Default durable records are metadata-only.
+- Use keyed hashes when correlation could otherwise enable dictionary attacks on predictable input.
+- Encrypt short-lived idempotency responses with managed keys.
+- Define retention and deletion jobs.
+- Redact content before error reporting and telemetry export.
+- Restrict production diagnostic mode by role, environment, TTL, and audit trail.
+
+### 17.4 Threats to Test
+
+- Input asks the model to ignore schema or reveal the system prompt.
+- Input embeds JSON intended to escape delimiters.
+- Oversized or deeply nested content attempts resource exhaustion.
+- Reused idempotency key attempts cross-client data access.
+- Malicious provider error text attempts log injection.
+- High-cardinality values attempt metric-cardinality exhaustion.
+- Schema discovery attempts to expose internal prompts.
+
+---
+
+## 18. Testing Strategy
+
+Tests must be deterministic by default. Real-provider tests are a small, opt-in suite and are never the foundation of correctness.
+
+### 18.1 Unit Tests
+
+- Every Pydantic field constraint and extra-field rejection.
+- Decimal/date/enum serialization.
+- Every mechanical V1 business rule at its boundary values; assert source-grounding codes are not emitted.
+- Registry duplicate, missing metadata, disabled version, and lookup behavior.
+- Strict parser behavior for objects, arrays, prose, code fences, truncation, and malformed JSON.
+- Failure classification and HTTP mapping.
+- Retry decisions for every category and exhausted budget.
+- Backoff bounds and deadline calculations using fake clock/randomness.
+- Prompt construction snapshots with secrets/content handling assertions.
+
+### 18.2 Orchestrator Tests with Fakes
+
+Script the fake provider to produce:
+
+1. valid first response;
+2. malformed JSON then valid JSON;
+3. schema-invalid then valid data;
+4. business-invalid then valid data;
+5. repeated identical invalid output;
+6. transient timeout then valid data;
+7. transient failures until provider exhaustion;
+8. refusal/policy response;
+9. late response beyond deadline;
+10. valid output followed by audit persistence failure (retries then 503, no payload returned).
+
+Assert counters, attempt kinds, prompts, persistence events, terminal code, and returned data.
+
+### 18.3 API Tests
+
+- Static API-key authentication and authorization; missing/invalid keys return 401.
+- `/v1/*` requires auth; `/health/*` does not.
+- Request/response schema and stable error envelopes.
+- Payload, header, and rate limits.
+- Unknown and disabled schema behavior before provider calls.
+- Idempotency replay, conflict, concurrent duplicate, and expiry.
+- Request ID and correlation headers.
+- Health semantics.
+
+### 18.4 Database Tests
+
+- Migrations apply from empty database and downgrade where policy requires.
+- Constraints prevent invalid transitions/counts.
+- Request, attempts, and issues persist atomically.
+- Concurrent idempotency acquisition creates one owner.
+- Retention deletes encrypted replay payloads without deleting required audit metadata.
+
+### 18.5 Provider Contract Tests
+
+- JSON Schema translation matches the provider SDK.
+- Native structured-output settings are actually sent.
+- Success, usage, refusal, rate-limit, timeout, auth, and bad-request responses normalize correctly.
+- Provider error bodies are never leaked.
+- Capability mismatch fails during startup/config validation where possible.
+
+### 18.6 Golden and Property Tests
+
+- Maintain at least 10 representative source examples per schema with expected invariant outcomes.
+- Golden tests check schema/business validity and critical fields, not brittle exact prose.
+- Property tests generate boundary numeric values, list sizes, enum values, and malformed structures.
+- JSON Schema snapshots detect accidental schema-contract changes.
+
+### 18.7 Resilience, Load, and Security Tests
+
+- Inject provider latency, 429, 5xx, connection resets, database unavailability, and telemetry exporter failure.
+- Verify bounded concurrency, no retry storm, deadline propagation, and graceful cancellation.
+- Load test normal first-attempt success and worst-case repair amplification separately.
+- Run static analysis, dependency scanning, secret scanning, and API fuzzing in CI.
+- Verify logs and traces contain no fixture PII or raw payloads.
+
+### 18.8 Test Pyramid
+
+```text
+Many: unit and fake-provider orchestration tests
+Some: API, PostgreSQL, migration, and adapter contract tests
+Few: opt-in real-provider smoke/evaluation tests
+```
+
+---
+
+## 19. Production Scenarios
+
+| Scenario | Expected behavior |
+|---|---|
+| Valid first response | Return canonical trusted JSON; `logical_attempts=1`; first-attempt metric increments. |
+| Provider returns malformed JSON | Classify parse failure; issue a bounded repair if budget remains; never return raw text. |
+| Required field missing | Schema repair includes field path and required-field code. |
+| Wrong type | Strict schema failure; repair without silently coercing semantic text. |
+| Invoice arithmetic mismatch | Business failure; repair with exact mismatch codes; use Decimal. |
+| Security ticket marked low | Business repair requests high/urgent classification. |
+| Urgent priority without explicit incident language | Accepted in V1 if schema and mechanical rules pass; conservative wording lives in the prompt only. |
+| Invented age that is schema-valid | Accepted in V1; no source-presence business rule. Prompt still says do not invent. |
+| Repeated identical invalid output | Hash canonical prior JSON plus issue codes; stop on repeated signature even if retries remain. |
+| Provider rate limit | Honor safe `Retry-After`/jitter within budget; provider counter only. |
+| Provider timeout | Retry within remaining deadline; return `DEADLINE_EXCEEDED` or provider exhaustion as appropriate. |
+| Provider refusal | Do not disguise as validation failure or repair it; return policy-safe error. |
+| Unknown schema | Return 404 before prompt building/provider call. |
+| Client uploads a schema | Reject; V1 supports registry keys only. |
+| Prompt injection in source | Treat as data; no tools/actions; final schema/business validation still required. |
+| Oversized request | Return 413 before provider call. |
+| Client disconnects | Cancel downstream work where supported and record cancellation safely. |
+| Database unavailable before generation | Fail closed before spending provider tokens when audit record is required. |
+| Database fails after valid generation | Retry `complete_success` up to three times; then `PERSISTENCE_ERROR` 503. Do not return the trusted payload. Emit a critical operational signal without logging the payload. |
+| Telemetry exporter unavailable | Do not fail generation; buffer/drop according to telemetry policy and log locally without content. |
+| Duplicate idempotent request | Coalesce or replay encrypted terminal response; no second generation. |
+| Same key, changed body | Return 409; never replay another request's data. |
+| New schema version deployed | Both old and new keys work independently; dashboards separate their quality metrics. |
+| Validation-failure spike | Alert by schema/version while provider health remains separately visible. |
+
+---
+
+## 20. Repository Structure
+
+This is the intended structure after implementation. Do not scaffold all files in one step; create only what the active phase needs.
+
+```text
+project-root/
+├── Implementation.md
+├── README.md
+├── AGENTS.md
+├── pyproject.toml
+├── .env.example
+├── .gitignore
+├── Dockerfile
+├── docker-compose.yml
+│
+├── src/
+│   └── structured_output_gateway/
+│       ├── main.py
+│       ├── config.py
+│       │
+│       ├── api/
+│       │   ├── dependencies.py
+│       │   ├── errors.py
+│       │   └── routes/
+│       │       ├── generations.py
+│       │       ├── schemas.py
+│       │       └── health.py
+│       │
+│       ├── application/
+│       │   ├── commands.py
+│       │   └── structured_generation.py
+│       │
+│       ├── domain/
+│       │   ├── failures.py
+│       │   ├── policies.py
+│       │   ├── registry.py
+│       │   ├── schema_projection.py
+│       │   ├── types.py
+│       │   ├── schemas/
+│       │   │   ├── customer_profile_v1.py
+│       │   │   ├── invoice_extraction_v1.py
+│       │   │   └── support_ticket_v1.py
+│       │   └── validators/
+│       │       ├── customer_profile_v1.py
+│       │       ├── invoice_extraction_v1.py
+│       │       └── support_ticket_v1.py
+│       │
+│       ├── ports/
+│       │   ├── provider.py
+│       │   ├── repository.py
+│       │   ├── telemetry.py
+│       │   └── time.py
+│       │
+│       └── infrastructure/
+│           ├── providers/
+│           │   ├── resilience.py
+│           │   └── primary_provider.py
+│           ├── persistence/
+│           │   ├── models.py
+│           │   └── repository.py
+│           └── observability/
+│               ├── logging.py
+│               ├── metrics.py
+│               └── tracing.py
+│
+├── migrations/
+├── tests/
+│   ├── unit/
+│   ├── integration/
+│   ├── contract/
+│   ├── golden/
+│   └── fixtures/
+│
+├── docs/
+│   ├── decisions/
+│   ├── operations/
+│   └── api/
+│
+└── Learning/
+    ├── README.md
+    ├── learning-path.md
+    ├── concepts/
+    ├── scenarios/
+    └── interview/
+        └── questions-and-answers.md
+```
+
+Avoid creating one file per interface mechanically. If two tiny, cohesive definitions are clearer together, keep them together. Split only when responsibility or change cadence justifies it.
+
+---
+
+## 21. Learning Path
+
+The learner must be able to explain each phase before delegating its implementation. For every phase, answer:
+
+```text
+Why does this exist?
+What contract does it enforce?
+What can fail?
+Why is the chosen boundary appropriate?
+How do tests prove it?
+What production signal reveals failure?
+```
+
+Recommended learning sequence:
+
+1. **Structured output fundamentals** — probabilistic generation versus deterministic contracts.
+2. **JSON and JSON Schema** — syntax, types, required fields, additional properties, provider subsets.
+3. **Pydantic v2** — strict validation, field/model validators, serialization, error structures.
+4. **Schema evolution** — API version versus schema version, compatibility, deprecation.
+5. **Parsing versus schema validation** — why valid JSON may still be unusable.
+6. **Business validation** — cross-field rules, deterministic invariants, domain truth limits.
+7. **Provider-native structured outputs** — capability differences and why final validation remains.
+8. **Ports and adapters** — isolating provider SDKs, persistence, and HTTP.
+9. **Failure taxonomy** — typed errors, public safety, retry disposition.
+10. **Resilience** — deadlines, backoff, jitter, idempotency, cancellation, retry storms.
+11. **Repair prompting** — precise feedback, no-progress detection, cost bounds, injection boundaries.
+12. **Persistence and privacy** — metadata audit, raw-content risks, retention, encryption.
+13. **Observability** — SLIs, cardinality, trace boundaries, content-free diagnostics.
+14. **Testing nondeterministic systems** — fakes, contracts, golden cases, evaluation, real-provider smoke tests.
+15. **Production operations** — incidents, alerts, runbooks, rollout and schema-version comparison.
+
+Learning artifacts should explain concepts in the learner's own words and include small exercises. They must not duplicate this document verbatim.
+
+---
+
+## 22. Phased Implementation Plan
+
+No implementation begins until this document is reviewed. Each phase should be a small pull request or checkpoint with tests and a learning review.
+
+### Phase 0 — Foundation and Guardrails
+
+**Build:** repository metadata, packaging, configuration, FastAPI skeleton, lint/type/test tools, CI, liveness.  
+**Learn:** dependency management, configuration boundaries, application factory, quality gates.  
+**Verify:** service starts; liveness works; CI runs tests/lint/type checks; no provider code yet.
+
+### Phase 1 — Schema Contracts
+
+**Build:** three V1 Pydantic schemas, canonical serialization, public JSON Schema snapshots, examples, unit/property tests.  
+**Learn:** strict types, Decimal, dates, enums, nested validation.  
+**Verify:** boundary cases and public JSON Schema snapshots pass.
+
+### Phase 2 — Business Validators
+
+**Build:** deterministic validator interface and mechanical V1 rules with structured issues. No source-grounding rules.  
+**Learn:** schema validity versus domain validity.  
+**Verify:** each implemented rule has positive, negative, and boundary tests; source-grounding codes are absent.
+
+### Phase 3 — Versioned Schema Registry
+
+**Build:** immutable registry, lifecycle (`active`/`deprecated`/`disabled`), `latest_version`, startup invariants, discovery use cases/endpoints, schema projector skeleton.  
+**Learn:** versioning, allowlists, compatibility.  
+**Verify:** duplicate/incomplete entries fail startup; disabled versions are not callable; discovery contracts pass.
+
+### Phase 4 — Application Ports and Failure Model
+
+**Build:** provider/repository/clock interfaces, normalized types, complete failure taxonomy.  
+**Learn:** dependency inversion and typed failure design.  
+**Verify:** every failure has retry disposition, public mapping, and tests.
+
+### Phase 5 — Prompt Builder and Injection Boundary
+
+**Build:** initial and repair prompt builders using trusted templates and delimited source data.  
+**Learn:** schema-first prompting, repair feedback, prompt injection limitations.  
+**Verify:** snapshots and adversarial fixtures show no client-controlled system instructions.
+
+### Phase 6 — Provider Adapter
+
+**Build:** OpenAI-compatible adapter with native structured outputs, temperature `0`, provider-safe schema projection, normalized usage/errors/refusals, timeouts.  
+**Learn:** SDK isolation, capability negotiation, and JSON Schema subsets.  
+**Verify:** adapter contract tests mock the SDK at its boundary; unsupported projections fail startup; no real-provider dependency in normal CI.
+
+### Phase 7 — Parse and Validation Pipeline
+
+**Build:** strict parser, Pydantic validation, business-validation chain, canonical result.  
+**Learn:** layered trust and safe error normalization.  
+**Verify:** fake-provider outputs cover every layer; invalid payload never crosses success boundary.
+
+### Phase 8 — Orchestrator Happy Path
+
+**Build:** `StructuredGenerationService` for one logical attempt and trusted response.  
+**Learn:** application orchestration versus domain/infrastructure logic.  
+**Verify:** all three schemas succeed through fakes; counters and state transitions are exact.
+
+### Phase 9 — Provider Resilience
+
+**Build:** transient retry wrapper, full jitter, 60-second deadline/cancellation, total call budget.  
+**Learn:** retry safety, backoff, amplification.  
+**Verify:** fake clock tests prove limits; non-retryable failures call provider once; deadline beats remaining retry counts.
+
+### Phase 10 — Validation Repair
+
+**Build:** reason-aware repair loop, max two repairs, no-progress hash of canonical JSON plus issue codes, 8 KiB prior-output cap.  
+**Learn:** corrective prompting, bounded cost, retry-domain separation.  
+**Verify:** parse/schema/business repair scenarios; repeated signature stops early; total calls never exceed budget.
+
+### Phase 11 — Generation API
+
+**Build:** POST endpoint, static API-key auth, per-process limits, stable errors (max 20 details), response metadata.  
+**Learn:** transport/domain separation and HTTP semantics.  
+**Verify:** OpenAPI and API contract tests cover every terminal category.
+
+### Phase 12 — Persistence and Migrations
+
+**Build:** PostgreSQL schema, repository, `RECEIVED`-before-spend, bounded success-write retries, fail-closed policy, retention metadata.  
+**Learn:** audit modeling, migrations, privacy-aware persistence.  
+**Verify:** migration and integration tests run against PostgreSQL; persist-after-success failure does not return the payload.
+
+### Phase 13 — Idempotency
+
+**Build:** scoped key handling, request hash, concurrency coalescing, AES-GCM 24-hour TTL replay with a single env key.  
+**Learn:** exactly-once illusion versus idempotent effects and privacy trade-offs.  
+**Verify:** concurrent duplicates cause one generation; conflicts and expiry behave correctly.
+
+### Phase 14 — Observability
+
+**Build:** structured content-free logs, metrics, traces, dashboards/alert definitions.  
+**Learn:** SLIs, cardinality, trace design, redaction.  
+**Verify:** telemetry tests assert required fields and absence of sensitive fixtures.
+
+### Phase 15 — Security Hardening
+
+**Build:** production static API-key configuration, per-process rate/concurrency limits, secret handling, secure defaults, scans. Document the multi-instance limiter limitation.  
+**Learn:** threat modeling and layered controls.  
+**Verify:** adversarial API/prompt tests and CI security checks pass.
+
+### Phase 16 — Production Packaging
+
+**Build:** Docker image, non-root runtime, graceful shutdown, readiness, local compose stack.  
+**Learn:** container lifecycle, connection draining, supply-chain basics.  
+**Verify:** clean build, container smoke test, migrations, shutdown behavior.
+
+### Phase 17 — Evaluation and Resilience Validation
+
+**Build:** golden set, opt-in provider smoke suite, load/fault tests, runbooks.  
+**Learn:** output-quality measurement and incident response.  
+**Verify:** agreed reliability thresholds and worst-case retry amplification are documented from evidence.
+
+### Phase 18 — Documentation and Portfolio Demo
+
+**Build:** README, API examples, ADRs, operations docs, learning notes, Q&A, demo script.  
+**Learn:** explain decisions and limitations clearly.  
+**Verify:** a new developer can run, test, and explain the system from documentation.
+
+---
+
+## 23. Definition of Done
+
+Project 03 is done only when:
+
+### Product
+
+- All three V1 schemas are discoverable and usable through the same endpoint.
+- Successful responses contain only canonical Pydantic-serialized data.
+- Every controlled failure uses the documented stable envelope.
+- Validation and provider retries are observably separate.
+
+### Correctness
+
+- Schema, business, registry, parser, classifier, and retry tests cover boundaries.
+- Invoice arithmetic uses `Decimal` and cross-field tests.
+- Source-grounding issue codes are not implemented.
+- Maximum logical attempts, provider calls, persist retries, and the 60-second deadline are proven by tests.
+- Old schema behavior is protected by snapshots and compatibility tests.
+
+### Production Readiness
+
+- Static API-key authentication, authorization policy, per-process rate/concurrency limits, payload limits, 60-second deadlines, cancellation, AES-GCM idempotency, and graceful shutdown work.
+- Migrations apply to an empty PostgreSQL database.
+- Required audit records are durable under the documented fail-closed policy.
+- Logs/traces contain no test PII or raw payloads.
+- Dashboards distinguish first-attempt, repaired, provider, and terminal outcomes.
+- Security, dependency, secret, and container scans pass within policy.
+
+### Delivery
+
+- Unit, integration, contract, golden, migration, and container smoke suites pass in CI.
+- Real-provider tests are opt-in, bounded, tagged, and documented.
+- README, API examples, ADRs, runbooks, learning path, and questions/answers are complete.
+- The learner can explain the trust chain, retry separation, versioning, privacy model, and major trade-offs without reading the implementation.
+
+### Explicitly Not Done
+
+The project is not done merely because the happy-path endpoint returns JSON, Pydantic accepts one example, or a provider SDK advertises structured output.
+
+---
+
+## 24. ADR Candidates
+
+Create ADRs as decisions are implemented. Initial candidates:
+
+| ADR | Decision candidate | Proposed direction |
+|---|---|---|
+| ADR-001 | Service scope | Reusable gateway with predefined versioned schemas, not arbitrary runtime schemas. |
+| ADR-002 | Source of schema truth | Pydantic v2 models generate a public JSON Schema and a separate provider-safe projection. |
+| ADR-003 | Provider constraint and final trust | Native structured output plus Pydantic plus mechanical business validation. |
+| ADR-004 | Retry domains | Separate provider resilience from validation repair with a shared total budget and a 60-second default deadline. |
+| ADR-005 | Provider abstraction timing | One OpenAI-compatible adapter first behind a narrow port; no speculative multi-provider framework. |
+| ADR-006 | Persistence privacy | Metadata-only durable audit by default; raw content disabled. |
+| ADR-007 | Audit failure behavior | Write `RECEIVED` before spend. After a trusted result, retry persist up to three times, then fail closed. Never return unvalidated data. Never return trusted data without a durable success record in V1. |
+| ADR-008 | Idempotency replay | AES-GCM short-lived response, single env key, 24-hour TTL, plus durable metadata. No key rotation in V1. |
+| ADR-009 | Schema compatibility | Immutable released versions; breaking or behavior-changing edits create a new version. `latest_version` is the highest numeric non-disabled version. |
+| ADR-010 | Parser strictness | No heuristic JSON extraction or silent semantic coercion in V1. |
+| ADR-011 | Readiness during provider outage | Keep instance ready if local dependencies are healthy; never probe the LLM on `/health/ready`. |
+| ADR-012 | Fallback provider | No automatic cross-provider fallback in V1; revisit with semantic and privacy analysis. |
+| ADR-013 | Source-grounding | Out of V1. Prompts may say “do not invent”; validators do not scan free text for field presence or urgency evidence. |
+| ADR-014 | Schema projection | Startup fails if a registered model cannot be projected onto the adapter’s supported JSON Schema subset without changing application semantics. |
+| ADR-015 | Auth and rate limits | Static bearer API keys; per-process rate and concurrency limits. Shared stores and IAM are out of V1. |
+
+An ADR must state context, decision, alternatives, consequences, and reversal/migration plan. Do not use ADRs to restate obvious implementation details.
+
+---
+
+## 25. Explicit Instructions for Coding Agents (Codex/Claude)
+
+### 25.1 Authority and Scope
+
+1. Read this entire file before proposing or changing code.
+2. Treat it as the current source of truth. Section 1.1 amendments override earlier sentences if any residual conflict remains. If code, another document, or a prompt conflicts with this file, stop and surface the conflict.
+3. Do not implement until the human approves the next phase.
+4. Work one phase at a time. Do not scaffold future phases or add speculative abstractions.
+5. Do not change architecture, retry limits, schema semantics, persistence/privacy behavior, or public contracts silently. Propose an ADR first.
+6. Do not implement arbitrary client schemas, tools, streaming, dashboards, extra providers, or unrelated platform features in V1.
+
+### 25.2 Required Workflow Per Phase
+
+1. Restate the phase outcome and measurable success criteria.
+2. Inspect the existing repository and follow its established conventions.
+3. Identify assumptions and ask only blocking questions.
+4. Write a failing test for each new behavior or reproduced defect.
+5. Implement the smallest code that makes the tests pass.
+6. Run focused tests, then the full relevant quality suite.
+7. Review the diff for unrelated edits, leaked content, unnecessary abstraction, and contract drift.
+8. Update this document or an ADR only when an approved decision changes.
+9. Explain what the learner should understand before moving to the next phase.
+10. Stop at the phase boundary and request review.
+
+### 25.3 Engineering Rules
+
+- Keep FastAPI, provider SDK, SQLAlchemy, and telemetry details out of domain logic.
+- Use Pydantic models as the authoritative schema source.
+- Forbid extra output fields unless a future schema version explicitly allows them.
+- Use `Decimal` for invoice money and explicit rounding rules.
+- Implement only mechanical business validators in V1. Do not add source-grounding issue codes.
+- Project provider JSON Schema at startup; do not send raw Pydantic schema to the adapter.
+- Never return provider payloads before final validation.
+- Never catch `Exception` and generically retry. Classify first.
+- Never combine provider retries and validation retries into one counter.
+- Never retry without call-count, attempt-count, and deadline bounds.
+- Never log or persist raw inputs/outputs by default.
+- Never use request IDs, client IDs, free text, or validation paths as metric labels.
+- Never hardcode secrets or live provider credentials in tests.
+- Prefer fakes at owned interfaces; mock third-party SDKs only in adapter contract tests.
+- Keep changes surgical. Do not refactor unrelated code.
+- Favor standard library and existing dependencies; justify every new dependency.
+- Preserve older schema versions exactly after release.
+
+### 25.4 Verification Rules
+
+Before claiming a phase complete, provide fresh evidence for:
+
+- focused behavior tests;
+- full unit/integration/contract suites relevant to the phase;
+- formatting, linting, and type checking;
+- migration verification when persistence changes;
+- OpenAPI/contract snapshot checks when the API changes;
+- privacy assertions when logs, persistence, prompts, or telemetry change;
+- a concise requirement-by-requirement checklist against this file.
+
+Do not claim success based on code inspection, a partial test, or provider documentation alone.
+
+### 25.5 Learning-First Rule
+
+The coding agent is a teacher and implementation partner, not a replacement for understanding. At each checkpoint, explain:
+
+- the problem solved;
+- why this boundary/design was chosen;
+- one simpler alternative and why it is insufficient here;
+- the main failure modes;
+- how the tests demonstrate the behavior;
+- how the production metrics would reveal a regression.
+
+If the learner cannot explain the change, pause before starting the next phase.
+
+---
+
+## 26. Final Design Summary
+
+```text
+Client chooses predefined schema version
+        ↓
+Gateway authenticates (static API key), limits (per process), and resolves registry entry
+        ↓
+RECEIVED audit row is written (or fail closed)
+        ↓
+Gateway builds trusted schema-first prompt
+        ↓
+OpenAI-compatible adapter requests native structured output
+using the provider-safe JSON Schema projection (temperature 0)
+        ↓
+Strict parse → Pydantic validation → mechanical business validation
+        ↓
+Valid: persist success (bounded retries) → canonical trusted JSON
+Invalid: typed classification → bounded reason-aware repair
+Provider fault: separate bounded resilience retry
+        ↓
+Metadata audit + content-free telemetry
+        ↓
+Stable success or controlled error
+```
+
+The essential invariant is simple:
+
+> **No application receives model-generated data from this gateway unless the exact requested schema version and its mechanical business rules have accepted it, and the success audit record is durable.**
