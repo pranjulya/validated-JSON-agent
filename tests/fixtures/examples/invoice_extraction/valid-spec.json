@@ -1,0 +1,16 @@
+{
+  "invoice_number": "INV-101",
+  "invoice_date": "2026-08-14",
+  "currency": "USD",
+  "line_items": [
+    {
+      "description": "Consulting",
+      "quantity": "2",
+      "unit_price": "100.00",
+      "line_total": "200.00"
+    }
+  ],
+  "subtotal": "200.00",
+  "tax": "45.90",
+  "total": "245.90"
+}

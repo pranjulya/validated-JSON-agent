@@ -1,0 +1,22 @@
+{
+  "invoice_number": "INV-202",
+  "invoice_date": "2026-01-15",
+  "currency": "EUR",
+  "line_items": [
+    {
+      "description": "Widgets",
+      "quantity": "2.5",
+      "unit_price": "10.00",
+      "line_total": "25.00"
+    },
+    {
+      "description": "Gadgets",
+      "quantity": "0.001",
+      "unit_price": "100.00",
+      "line_total": "0.10"
+    }
+  ],
+  "subtotal": "25.10",
+  "tax": "2.51",
+  "total": "27.61"
+}

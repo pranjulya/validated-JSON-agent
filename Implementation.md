@@ -1488,11 +1488,167 @@ No implementation begins until this document is reviewed. Each phase should be a
 **Learn:** strict types, Decimal, dates, enums, nested validation.  
 **Verify:** boundary cases and public JSON Schema snapshots pass.
 
+<!-- Added by Grok (2026-08-21): Phase 1 was only three lines. The expansion below is the executable plan; it does not change schema field semantics from §4. -->
+
+**Grok review (2026-08-21).** The original Phase 1 goal is correct, but it left the domain package shape, JSON-vs-in-memory types, snapshot location, and the public-schema vs provider-projection split unspecified. Without those, an implementer will either pull in Phase 3/6 work or emit JSON numbers for money. The additions below lock those choices.
+
+#### Phase 1 in scope *(added by Grok, 2026-08-21)*
+
+- Create the domain schema package only. No registry, projector, validators package, ports, orchestrator, or `/v1` routes.
+- Authoritative Pydantic v2 models for `customer_profile` / `"1"`, `invoice_extraction` / `"1"`, and `support_ticket` / `"1"`, matching §4 exactly.
+- Shared annotated field types for trimmed strings, money, and quantity so the three models do not copy-paste incompatible constraints.
+- Canonical JSON serialization from the validated model (`model_dump(mode="json")` or an equivalent helper). Successful output is never a raw dict.
+- Committed **public application** JSON Schema snapshots generated from the models. These are the discovery schemas, not the provider-safe projection.
+- Colocate `SCHEMA_NAME` and `SCHEMA_VERSION = "1"` constants on each model module. Do not build `SchemaRegistry`.
+- Unit tests for every field constraint, extra-field rejection, and canonical serialization example. Use `pytest.mark.parametrize` for boundary tables. Bounded Hypothesis (`hypothesis>=6,<7`, dev-only) is used for property tests (age bounds, name length, money/quantity patterns, round-trip); 200-item line-item case stays a unit test.
+
+#### Phase 1 out of scope *(added by Grok, 2026-08-21)*
+
+- Provider-safe JSON Schema projection and startup capability checks (Phase 3 / 6; A-03 / A-14).
+- Business validators and `ValidationIssue` (Phase 2). Invoice arithmetic and security-priority coupling must **fail to exist**, not be stuffed into Pydantic `@model_validator`.
+- Discovery HTTP, auth, persistence, prompts, provider adapter.
+- Source-grounding, live currency catalogs, guessing missing emails/ages.
+- Ten golden source-text examples per schema (Phase 17). Phase 1 examples are schema-valid JSON fixtures, not free-text extraction goldens.
+
+#### Phase 1 files *(added by Grok, 2026-08-21)*
+
+| Path | Responsibility |
+|---|---|
+| `src/structured_output_gateway/domain/__init__.py` | Domain package marker. Must not import FastAPI, SDKs, SQLAlchemy, or telemetry. |
+| `src/structured_output_gateway/domain/schemas/__init__.py` | Export the three V1 models and their name/version constants. |
+| `src/structured_output_gateway/domain/types.py` | Shared `CanonicalModel`, `Email320` (320-char), `DecimalString2`, `DecimalString3` annotations. |
+| `src/structured_output_gateway/domain/schemas/customer_profile_v1.py` | `CustomerProfileV1` model. |
+| `src/structured_output_gateway/domain/schemas/invoice_extraction_v1.py` | `InvoiceExtractionV1` + line-item model. |
+| `src/structured_output_gateway/domain/schemas/support_ticket_v1.py` | `SupportTicketV1` and enums. |
+| Tests in `tests/unit/` + `tests/golden/schemas/` + `tests/fixtures/examples/` | Bound/serialization tests, public JSON Schema snapshots, fixtures, property tests. |
+| `src/structured_output_gateway/domain/__init__.py` | Package marker. No separate `serialization.py`. |
+
+`email-validator` is a runtime dependency; `hypothesis>=6,<7` is dev-only. Canonical helper lives on `CanonicalModel.canonical_json()`.
+
+#### Phase 1 contracts *(updated by Grok, 2026-08-21)*
+
+These make §4 and A-03 implementable without silently changing the application contract:
+
+1. **Config:** `extra="forbid"`. Prefer model-level strictness so `"35"` does not become `age=35` and JSON numbers do not become money strings.
+2. **Trim before length:** strings are stripped; empty-after-trim fails schema validation. This covers the customer `name` mechanical rule that is also a field constraint. Do not wait for Phase 2.
+3. **`age`:** `int | None`. Missing or explicit JSON `null` is `None`. Do not default-invent an age.
+4. **`email`:** `Email320` — normalization via `email_validator` with a 320-char fallback path (RFC 5321 allows 320; `email_validator` caps at 254). Validated with `re.fullmatch` fallback `^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$` + length gate + lower-cased domain. Public schema: `type: string, format: email, maxLength: 320`. 320 passes, 321 fails.
+5. **Money and quantities are decimal strings on the wire.** In-memory type is `Decimal`. Canonical JSON and public JSON Schema use `type: string`, never JSON numbers and never binary floats. Money: non-negative, exactly 2 fractional digits in canonical form. Quantity: greater than zero, at most 3 fractional digits. Pattern-constrain the public schema so a snapshot change is visible.
+6. **`invoice_date`:** `datetime.date`, canonical `YYYY-MM-DD`.
+7. **`currency`:** three uppercase ASCII letters (`^[A-Z]{3}$`). Shape only; no ISO catalog.
+8. **Enums:** `billing | technical | account | security | other` and `low | medium | high | urgent` as string enums. Unknown values are schema failures.
+9. **Canonical dump** uses the validated instance, fixed money scale (`"100.00"` not `"100"` or `"100.0"`), and does not re-emit extra keys.
+10. **Public snapshot generation** is a test (or a tiny helper used only by tests). Hand-edited snapshots that disagree with `model_json_schema()` fail CI. Regenerating a snapshot is an explicit contract change.
+
+#### Phase 1 verification checklist *(added by Grok, 2026-08-21)*
+
+- [ ] Each §4 field constraint has a passing case, a below-bound case, and an above-bound case.
+- [ ] Extra fields are rejected on root and nested line items.
+- [ ] Wrong JSON types fail (number for money/quantity/email, string for age, array root).
+- [ ] `age=null` is accepted; omitted optional age serializes as `null`.
+- [ ] Email at 320 characters can pass; 321 fails. Invalid email syntax fails.
+- [ ] Name/title/description empty-after-trim fail.
+- [ ] Invoice money canonical form is 2 dp strings; quantity allows 1–3 dp and rejects `0`, negatives, and 4 dp.
+- [ ] Currency `usd` / `US` / `USDD` fail; `USD` passes.
+- [ ] Support enums reject aliases (`Billing`, `CRITICAL`).
+- [ ] Public JSON Schema snapshots exist for all three models and match generation.
+- [ ] Domain package imports succeed with no FastAPI/SQLAlchemy/provider/telemetry import.
+- [ ] `ruff`, `mypy --strict`, and the Phase 0 tests still pass.
+- [ ] No `domain/validators/`, `domain/registry.py`, or projector module exists yet.
+
+---
+
 ### Phase 2 — Business Validators
 
 **Build:** deterministic validator interface and mechanical V1 rules with structured issues. No source-grounding rules.  
 **Learn:** schema validity versus domain validity.  
 **Verify:** each implemented rule has positive, negative, and boundary tests; source-grounding codes are absent.
+
+<!-- Added by Grok (2026-08-21): Phase 2 expansion. Rounding, issue collection, and the customer no-op validator were unspecified and would have drifted across implementations. -->
+
+**Grok review (2026-08-21).** Phase 2 is the trust boundary *after* Pydantic. The original text forbids source-grounding (correct, A-01 / ADR-013) but does not define the issue shape, fail-fast vs collect-all, rounding, whether `source_input` may be read, or what to do when a schema has no extra mechanical rules. Those gaps are closed below. They refine implementation; they do not add new issue codes or change retry limits.
+
+#### Phase 2 in scope *(added by Grok, 2026-08-21)*
+
+- A tiny domain contract: `BusinessValidator` + frozen `ValidationIssue`.
+- Mechanical rules from §11 only.
+- Tests that construct **already schema-valid** models and then assert business issues.
+- Explicit tests that forbidden source-grounding codes are never produced.
+
+#### Phase 2 out of scope *(added by Grok, 2026-08-21)*
+
+- `FailureClassifier`, retry/repair policy, orchestrator, prompts, HTTP mapping, persistence.
+- `@model_validator` copies of the same rules on the Pydantic models (would collapse the two layers §10.3 exists to keep).
+- Scanning `source_input` for presence, urgency, or invention.
+- Registry wiring (Phase 3 will attach these validators to `SchemaDefinition`).
+
+#### Phase 2 files *(added by Grok, 2026-08-21)*
+
+| Path | Responsibility |
+|---|---|
+| `src/structured_output_gateway/domain/validation.py` | `ValidationIssue` and `BusinessValidator` protocol. |
+| `src/structured_output_gateway/domain/validators/__init__.py` | Package exports. |
+| `src/structured_output_gateway/domain/validators/customer_profile_v1.py` | No-op mechanical validator (interface completeness). |
+| `src/structured_output_gateway/domain/validators/invoice_extraction_v1.py` | Line/subtotal/total arithmetic. |
+| `src/structured_output_gateway/domain/validators/support_ticket_v1.py` | Security priority rule. |
+| `tests/unit/validators/` | Positive, negative, boundary, and anti-grounding tests. |
+
+Keep `ValidationIssue` in domain. Do not put it under `api/` or reuse FastAPI/`RequestValidationError`.
+
+#### Phase 2 contracts *(updated by Grok, 2026-08-21)*
+
+1. **Issue shape** (from §11), frozen and equality-friendly:
+
+   ```text
+   code        str   # allowlisted machine identifier
+   path        str   # dotted path, e.g. line_items.0.line_total or total
+   message     str   # bounded, non-sensitive, no source text, no stack traces
+   repairable  bool  # all V1 mechanical issues are True
+   ```
+
+2. **Interface:** `validate(model, source_input: str) -> tuple[ValidationIssue, ...]`. Empty tuple means pass. Do not raise for business failures. `source_input` is part of the port so Phase 3/7 can call one signature; **V1 implementations must not read it** (A-01). Tests pass the same valid model with contradictory source text and still get the same issues.
+
+3. **Collect all issues, do not fail-fast** *(added by Grok, 2026-08-21)*. One invoice can have a bad line total *and* a bad header total. Returning every mechanical miss makes Phase 10 repair prompts useful. Cap the returned list at 20 to match A-10 / FR public `details` (truncate deterministically by path then code if needed).
+
+4. **Message bound:** max 256 characters *(added by Grok, 2026-08-21)*. Messages describe the rule, not the customer. Do not interpolate input text, emails, or full invoices. Amounts already on the trusted model may appear as decimal strings.
+
+5. **Allowlisted codes only:**
+
+   - `INVOICE_LINE_TOTAL_MISMATCH` — path `line_items.{i}.line_total`
+   - `INVOICE_SUBTOTAL_MISMATCH` — path `subtotal`
+   - `INVOICE_TOTAL_MISMATCH` — path `total`
+   - `SECURITY_TICKET_PRIORITY_TOO_LOW` — path `priority`
+
+   **Must not exist:** `CUSTOMER_FIELD_NOT_PRESENT_IN_SOURCE`, `URGENT_PRIORITY_NOT_SUPPORTED_BY_SOURCE`, or any new code.
+
+6. **Invoice arithmetic** uses `Decimal` only. Quantize money to 2 decimal places before compare.
+
+   - Rounding mode: **`ROUND_HALF_UP`** (commercial), not banker's `ROUND_HALF_EVEN` *(added by Grok, 2026-08-21; §4 said “currency rounding” but not the mode — lock it now so Phase 10 repairs and tests do not drift)*.
+   - Line rule: `quantize(quantity × unit_price, 0.01) == line_total`.
+   - Subtotal rule: `quantize(sum(line_totals), 0.01) == subtotal`.
+   - Total rule: `quantize(subtotal + tax, 0.01) == total`.
+   - Tolerance of `0.01` from §4 is satisfied by comparing after 2 dp quantization (values that already passed schema scale). Do not compare floats.
+
+7. **Customer profile validator is a no-op** *(added by Grok, 2026-08-21)*. Extra-field and trim/email/age rules already live in Phase 1 models. Implementing a fake “presence” check would violate A-01. The class still exists so every schema has one validator object for Phase 3.
+
+8. **Support ticket:** if `category == security` and `priority` not in `{high, urgent}`, emit `SECURITY_TICKET_PRIORITY_TOO_LOW`. `urgent` on a billing ticket is schema-valid and business-valid in V1.
+
+9. Validators are pure, deterministic, and side-effect free. No I/O, no logging of payloads, no provider calls.
+
+#### Phase 2 verification checklist *(added by Grok, 2026-08-21)*
+
+- [ ] Invoice: matching line/subtotal/total returns no issues.
+- [ ] Invoice: each of the three mismatch codes fires independently; a fixture with two mismatches returns two issues.
+- [ ] Invoice: mismatch at the 0.01 boundary is accepted; 0.02 (after quantize) fails.
+- [ ] Invoice: `quantity=2.005` × `unit_price=1.00` uses `ROUND_HALF_UP` (expected line total `"2.01"`).
+- [ ] Security + `low`/`medium` → one repairable issue at path `priority`; security + `high`/`urgent` → none.
+- [ ] Non-security + `low` → no business issue.
+- [ ] Customer validator returns `()` for any schema-valid profile, including when `source_input` omits the email/age that the model contains.
+- [ ] Grep/tests assert the two forbidden source-grounding codes are absent from the package.
+- [ ] Issue messages are ≤256 chars and fixtures with PII in `source_input` do not leak that PII into `message`.
+- [ ] Validators do not import FastAPI, SDKs, SQLAlchemy, or telemetry.
+- [ ] Phase 1 snapshots and tests still pass; models did not absorb business rules.
+- [ ] `ruff`, `mypy --strict`, and existing tests pass.
 
 ### Phase 3 — Versioned Schema Registry
 

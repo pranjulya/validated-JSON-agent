@@ -1,0 +1,6 @@
+{
+  "title": "Payment failed",
+  "category": "billing",
+  "priority": "high",
+  "description": "The customer's card was charged but the subscription remains inactive."
+}
