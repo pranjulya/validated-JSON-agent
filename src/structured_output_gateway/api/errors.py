@@ -6,6 +6,10 @@ from typing import Any
 from fastapi import Request
 from fastapi.responses import JSONResponse
 
+from structured_output_gateway.domain.classifier import FailureClassifier
+from structured_output_gateway.domain.failures import Failure
+from structured_output_gateway.domain.registry import SchemaNotFound, SchemaVersionDisabled
+
 
 def _request_id() -> str:
     return f"req_{uuid.uuid4().hex}"
@@ -13,18 +17,15 @@ def _request_id() -> str:
 
 def _envelope(
     *,
-    code: str,
-    message: str,
+    failure: Failure,
     request_id: str,
-    retryable: bool,
-    status_code: int,
 ) -> dict[str, Any]:
     return {
         "error": {
-            "code": code,
-            "message": message,
+            "code": failure.code.value,
+            "message": failure.public_message,
             "request_id": request_id,
-            "retryable": retryable,
+            "retryable": failure.envelope_retryable,
         }
     }
 
@@ -32,46 +33,30 @@ def _envelope(
 def build_error_response(
     *,
     request: Request,
-    code: str,
-    message: str,
-    status_code: int,
-    retryable: bool = False,
+    failure: Failure,
 ) -> JSONResponse:
     request_id = getattr(request.state, "request_id", None) or _request_id()
     request.state.request_id = request_id
     body = _envelope(
-        code=code,
-        message=message,
+        failure=failure,
         request_id=request_id,
-        retryable=retryable,
-        status_code=status_code,
     )
-    response = JSONResponse(status_code=status_code, content=body)
+    response = JSONResponse(status_code=failure.http_status, content=body)
     response.headers["X-Request-ID"] = request_id
     return response
 
 
 def install_error_handlers(app: Any) -> None:
-    from structured_output_gateway.domain.registry import SchemaNotFound, SchemaVersionDisabled
-
     @app.exception_handler(SchemaNotFound)  # type: ignore[untyped-decorator]
     async def _not_found(_request: Request, exc: SchemaNotFound) -> JSONResponse:
-        del exc
         return build_error_response(
             request=_request,
-            code="SCHEMA_NOT_FOUND",
-            message="Schema not found.",
-            status_code=404,
-            retryable=False,
+            failure=FailureClassifier.classify(exc),
         )
 
     @app.exception_handler(SchemaVersionDisabled)  # type: ignore[untyped-decorator]
     async def _disabled(_request: Request, exc: SchemaVersionDisabled) -> JSONResponse:
-        del exc
         return build_error_response(
             request=_request,
-            code="SCHEMA_VERSION_DISABLED",
-            message="Schema version is disabled.",
-            status_code=409,
-            retryable=False,
+            failure=FailureClassifier.classify(exc),
         )

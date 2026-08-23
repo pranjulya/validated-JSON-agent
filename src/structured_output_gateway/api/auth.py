@@ -7,6 +7,9 @@ from typing import Any
 from fastapi import Depends, Header, Request
 from fastapi.responses import JSONResponse
 
+from structured_output_gateway.api.errors import build_error_response
+from structured_output_gateway.domain.failures import Failure, FailureCode
+
 
 def _request_id(request: Request) -> str:
     rid = getattr(request.state, "request_id", None)
@@ -37,17 +40,11 @@ async def require_api_key(
         token = authorization[len("Bearer ") :].strip()
     if token and _is_allowed(token, api_keys):
         return
-    rid = _request_id(request)
-    body = {
-        "error": {
-            "code": "AUTHENTICATION_FAILED",
-            "message": "Authentication failed.",
-            "request_id": rid,
-            "retryable": False,
-        }
-    }
-    response = JSONResponse(status_code=401, content=body)
-    response.headers["X-Request-ID"] = rid
+    _request_id(request)
+    response = build_error_response(
+        request=request,
+        failure=Failure.from_code(FailureCode.AUTHENTICATION_FAILED),
+    )
     raise _AuthFailed(response)
 
 
