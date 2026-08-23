@@ -3,4 +3,4 @@
 - `Implementation.md` is the source of truth. Section 1.1 amendments override earlier sentences.
 - Work one phase at a time. Do not scaffold future phases.
 - Do not change retry limits, schema semantics, privacy behavior, or public contracts without an ADR.
-- Current phase: Phase 1 complete (schemas, snapshots, fixtures, property tests; gates green). Next: Phase 2 Business Validators.
+- Current phase: Phase 3 complete (registry, discovery, projector, auth; gates green). Next: Phase 4 Ports & Failure Taxonomy.

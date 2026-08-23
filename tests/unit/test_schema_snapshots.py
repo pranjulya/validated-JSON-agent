@@ -4,10 +4,10 @@ import pathlib
 
 import pytest
 
+from structured_output_gateway.domain.schema_projection import SchemaProjector
 from structured_output_gateway.domain.schemas.customer_profile_v1 import CustomerProfileV1
 from structured_output_gateway.domain.schemas.invoice_extraction_v1 import InvoiceExtractionV1
 from structured_output_gateway.domain.schemas.support_ticket_v1 import SupportTicketV1
-from structured_output_gateway.domain.schema_projection import SchemaProjector
 
 GOLDEN_DIR = pathlib.Path("tests/golden/schemas")
 
@@ -57,7 +57,10 @@ def test_provider_projection_matches_public_schema_without_sharing_objects(name:
     assert public == model_cls.model_json_schema()
     assert provider == public
     assert provider is not public
-    assert json.dumps(provider, indent=2, sort_keys=True) + "\n" == _provider_golden_path(name).read_text()
+    assert (
+        json.dumps(provider, indent=2, sort_keys=True) + "\n"
+        == _provider_golden_path(name).read_text()
+    )
 
 
 @pytest.mark.parametrize("name", list(MODELS.keys()))

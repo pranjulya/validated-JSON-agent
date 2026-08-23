@@ -7,7 +7,7 @@ from structured_output_gateway.main import create_app
 
 @pytest.fixture
 def settings() -> Settings:
-    return Settings(environment="test", _env_file=None)
+    return Settings(environment="test", api_keys=("k",), _env_file=None)
 
 
 @pytest.fixture

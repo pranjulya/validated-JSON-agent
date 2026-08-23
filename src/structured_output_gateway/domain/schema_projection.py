@@ -12,7 +12,5 @@ class SchemaProjector:
         return model.model_json_schema()
 
     @staticmethod
-    def provider_schema(
-        model: type[BaseModel], capability: str | None = None
-    ) -> dict[str, Any]:
+    def provider_schema(model: type[BaseModel], capability: str | None = None) -> dict[str, Any]:
         return deepcopy(SchemaProjector.public_schema(model))

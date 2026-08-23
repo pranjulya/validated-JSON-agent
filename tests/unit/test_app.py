@@ -5,12 +5,14 @@ from structured_output_gateway.main import create_app
 
 
 def test_create_app_uses_settings_title() -> None:
-    app = create_app(Settings(app_name="gateway-test", environment="test", _env_file=None))
+    app = create_app(
+        Settings(app_name="gateway-test", environment="test", api_keys=("k",), _env_file=None)
+    )
     assert app.title == "gateway-test"
 
 
 def test_production_hides_docs() -> None:
-    app = create_app(Settings(environment="production", _env_file=None))
+    app = create_app(Settings(environment="production", api_keys=("k",), _env_file=None))
     client = TestClient(app)
     assert client.get("/docs").status_code == 404
     assert client.get("/redoc").status_code == 404
@@ -18,8 +20,20 @@ def test_production_hides_docs() -> None:
 
 
 def test_non_production_exposes_docs() -> None:
-    client = TestClient(create_app(Settings(environment="local", _env_file=None)))
+    client = TestClient(create_app(Settings(environment="local", api_keys=("k",), _env_file=None)))
     assert client.get("/openapi.json").status_code == 200
+
+
+def test_empty_api_keys_fails_startup() -> None:
+    import pytest
+
+    with pytest.raises(ValueError, match="GATEWAY_API_KEYS"):
+        create_app(Settings(api_keys=(), environment="test", _env_file=None))
+
+
+def test_api_keys_parsing_trims_and_drops_empty() -> None:
+    settings = Settings(api_keys=(" a ", "b", ""), environment="test", _env_file=None)
+    assert settings.api_keys == ("a", "b")
 
 
 def test_no_generation_route_yet(client: TestClient) -> None:
