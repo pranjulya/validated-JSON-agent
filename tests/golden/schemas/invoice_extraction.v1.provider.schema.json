@@ -1,0 +1,94 @@
+{
+  "$defs": {
+    "InvoiceLineItemV1": {
+      "additionalProperties": false,
+      "description": "Single invoice line item (v1).",
+      "properties": {
+        "description": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "line_total": {
+          "pattern": "^(0|[1-9]\\d*)(\\.\\d{1,2})?$",
+          "title": "Line Total",
+          "type": "string"
+        },
+        "quantity": {
+          "pattern": "^(0|[1-9]\\d*)(\\.\\d{1,3})?$",
+          "title": "Quantity",
+          "type": "string"
+        },
+        "unit_price": {
+          "pattern": "^(0|[1-9]\\d*)(\\.\\d{1,2})?$",
+          "title": "Unit Price",
+          "type": "string"
+        }
+      },
+      "required": [
+        "description",
+        "quantity",
+        "unit_price",
+        "line_total"
+      ],
+      "title": "InvoiceLineItemV1",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Invoice extraction result (v1).",
+  "properties": {
+    "currency": {
+      "pattern": "^[A-Z]{3}$",
+      "title": "Currency",
+      "type": "string"
+    },
+    "invoice_date": {
+      "format": "date",
+      "title": "Invoice Date",
+      "type": "string"
+    },
+    "invoice_number": {
+      "maxLength": 100,
+      "minLength": 1,
+      "title": "Invoice Number",
+      "type": "string"
+    },
+    "line_items": {
+      "items": {
+        "$ref": "#/$defs/InvoiceLineItemV1"
+      },
+      "maxItems": 200,
+      "minItems": 1,
+      "title": "Line Items",
+      "type": "array"
+    },
+    "subtotal": {
+      "pattern": "^(0|[1-9]\\d*)(\\.\\d{1,2})?$",
+      "title": "Subtotal",
+      "type": "string"
+    },
+    "tax": {
+      "pattern": "^(0|[1-9]\\d*)(\\.\\d{1,2})?$",
+      "title": "Tax",
+      "type": "string"
+    },
+    "total": {
+      "pattern": "^(0|[1-9]\\d*)(\\.\\d{1,2})?$",
+      "title": "Total",
+      "type": "string"
+    }
+  },
+  "required": [
+    "invoice_number",
+    "invoice_date",
+    "currency",
+    "line_items",
+    "subtotal",
+    "tax",
+    "total"
+  ],
+  "title": "InvoiceExtractionV1",
+  "type": "object"
+}
