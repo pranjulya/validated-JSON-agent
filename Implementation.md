@@ -1586,7 +1586,7 @@ These make §4 and A-03 implementable without silently changing the application 
 
 | Path | Responsibility |
 |---|---|
-| `src/structured_output_gateway/domain/validation.py` | `ValidationIssue` and `BusinessValidator` protocol. |
+| `src/structured_output_gateway/domain/validation.py` | Typed issue-code contract, `ValidationIssue`, and generic `BusinessValidator` protocol. |
 | `src/structured_output_gateway/domain/validators/__init__.py` | Package exports. |
 | `src/structured_output_gateway/domain/validators/customer_profile_v1.py` | No-op mechanical validator (interface completeness). |
 | `src/structured_output_gateway/domain/validators/invoice_extraction_v1.py` | Line/subtotal/total arithmetic. |
@@ -1600,17 +1600,17 @@ Keep `ValidationIssue` in domain. Do not put it under `api/` or reuse FastAPI/`R
 1. **Issue shape** (from §11), frozen and equality-friendly:
 
    ```text
-   code        str   # allowlisted machine identifier
+   code        IssueCode   # typed four-value allowlisted machine identifier
    path        str   # dotted path, e.g. line_items.0.line_total or total
    message     str   # bounded, non-sensitive, no source text, no stack traces
    repairable  bool  # all V1 mechanical issues are True
    ```
 
-2. **Interface:** `validate(model, source_input: str) -> tuple[ValidationIssue, ...]`. Empty tuple means pass. Do not raise for business failures. `source_input` is part of the port so Phase 3/7 can call one signature; **V1 implementations must not read it** (A-01). Tests pass the same valid model with contradictory source text and still get the same issues.
+2. **Interface:** `BusinessValidator[TModel_contra]` is a generic protocol whose contravariant model type is bound to `CanonicalModel`; `validate(model: TModel_contra, source_input: str) -> tuple[ValidationIssue, ...]`. Empty tuple means pass. Do not raise for business failures. The generic parameter lets each concrete validator accept its exact schema model while satisfying strict static typing. `source_input` is part of the port so Phase 3/7 can call one signature; **V1 implementations must not read it** (A-01). Tests pass the same valid model with contradictory source text and still get the same issues.
 
 3. **Collect all issues, do not fail-fast** *(added by Grok, 2026-08-21)*. One invoice can have a bad line total *and* a bad header total. Returning every mechanical miss makes Phase 10 repair prompts useful. Cap the returned list at 20 to match A-10 / FR public `details` (truncate deterministically by path then code if needed).
 
-4. **Message bound:** max 256 characters *(added by Grok, 2026-08-21)*. Messages describe the rule, not the customer. Do not interpolate input text, emails, or full invoices. Amounts already on the trusted model may appear as decimal strings.
+4. **Issue construction and message bound:** issue codes are restricted statically and at runtime to the four-value allowlist below. Messages have a maximum of 256 characters *(added by Grok, 2026-08-21)*. Construction rejects unknown codes and overlong messages with a programmer-facing error; it does not silently truncate correction guidance. These are contract/configuration defects, not business-validation failures. Messages describe the rule, not the customer. Do not interpolate input text, emails, or full invoices. Amounts already on the trusted model may appear as decimal strings.
 
 5. **Allowlisted codes only:**
 
@@ -1639,7 +1639,7 @@ Keep `ValidationIssue` in domain. Do not put it under `api/` or reuse FastAPI/`R
 
 - [ ] Invoice: matching line/subtotal/total returns no issues.
 - [ ] Invoice: each of the three mismatch codes fires independently; a fixture with two mismatches returns two issues.
-- [ ] Invoice: mismatch at the 0.01 boundary is accepted; 0.02 (after quantize) fails.
+- [ ] Invoice: compare for exact equality after `ROUND_HALF_UP` quantization; a rounded expected `200.00` versus stated `200.01` fails.
 - [ ] Invoice: `quantity=2.005` × `unit_price=1.00` uses `ROUND_HALF_UP` (expected line total `"2.01"`).
 - [ ] Security + `low`/`medium` → one repairable issue at path `priority`; security + `high`/`urgent` → none.
 - [ ] Non-security + `low` → no business issue.
