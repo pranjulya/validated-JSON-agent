@@ -1,0 +1,38 @@
+{
+  "additionalProperties": false,
+  "description": "Customer identity profile (v1).",
+  "properties": {
+    "age": {
+      "anyOf": [
+        {
+          "maximum": 130,
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Age"
+    },
+    "email": {
+      "format": "email",
+      "maxLength": 320,
+      "title": "Email",
+      "type": "string"
+    },
+    "name": {
+      "maxLength": 200,
+      "minLength": 1,
+      "title": "Name",
+      "type": "string"
+    }
+  },
+  "required": [
+    "name",
+    "email"
+  ],
+  "title": "CustomerProfileV1",
+  "type": "object"
+}

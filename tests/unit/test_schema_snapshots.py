@@ -7,6 +7,7 @@ import pytest
 from structured_output_gateway.domain.schemas.customer_profile_v1 import CustomerProfileV1
 from structured_output_gateway.domain.schemas.invoice_extraction_v1 import InvoiceExtractionV1
 from structured_output_gateway.domain.schemas.support_ticket_v1 import SupportTicketV1
+from structured_output_gateway.domain.schema_projection import SchemaProjector
 
 GOLDEN_DIR = pathlib.Path("tests/golden/schemas")
 
@@ -19,6 +20,10 @@ MODELS = {
 
 def _golden_path(name: str) -> pathlib.Path:
     return GOLDEN_DIR / f"{name}.schema.json"
+
+
+def _provider_golden_path(name: str) -> pathlib.Path:
+    return GOLDEN_DIR / f"{name}.provider.schema.json"
 
 
 def _dump_schema(model_cls: type) -> str:
@@ -41,6 +46,18 @@ def test_snapshot_matches_golden(name: str) -> None:
     assert generated == expected, (
         f"schema drift for {name}: regenerate with GOLDEN_UPDATE=1 and review"
     )
+
+
+@pytest.mark.parametrize("name", list(MODELS.keys()))
+def test_provider_projection_matches_public_schema_without_sharing_objects(name: str) -> None:
+    model_cls = MODELS[name]
+    public = SchemaProjector.public_schema(model_cls)
+    provider = SchemaProjector.provider_schema(model_cls)
+
+    assert public == model_cls.model_json_schema()
+    assert provider == public
+    assert provider is not public
+    assert json.dumps(provider, indent=2, sort_keys=True) + "\n" == _provider_golden_path(name).read_text()
 
 
 @pytest.mark.parametrize("name", list(MODELS.keys()))

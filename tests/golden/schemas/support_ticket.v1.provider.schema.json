@@ -1,0 +1,55 @@
+{
+  "$defs": {
+    "TicketCategory": {
+      "enum": [
+        "billing",
+        "technical",
+        "account",
+        "security",
+        "other"
+      ],
+      "title": "TicketCategory",
+      "type": "string"
+    },
+    "TicketPriority": {
+      "enum": [
+        "low",
+        "medium",
+        "high",
+        "urgent"
+      ],
+      "title": "TicketPriority",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Support ticket record (v1).",
+  "properties": {
+    "category": {
+      "$ref": "#/$defs/TicketCategory"
+    },
+    "description": {
+      "maxLength": 4000,
+      "minLength": 10,
+      "title": "Description",
+      "type": "string"
+    },
+    "priority": {
+      "$ref": "#/$defs/TicketPriority"
+    },
+    "title": {
+      "maxLength": 200,
+      "minLength": 5,
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "title",
+    "category",
+    "priority",
+    "description"
+  ],
+  "title": "SupportTicketV1",
+  "type": "object"
+}
