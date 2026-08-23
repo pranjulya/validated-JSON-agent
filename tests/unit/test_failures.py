@@ -92,10 +92,40 @@ EXPECTED = {
     FailureCode.INTERNAL_ERROR: (FailureLayer.unknown, RetryDomain.never, 500, False),
 }
 
+EXPECTED_MESSAGES = {
+    FailureCode.AUTHENTICATION_FAILED: "Authentication failed.",
+    FailureCode.FORBIDDEN: "Access is forbidden.",
+    FailureCode.REQUEST_VALIDATION_ERROR: "The request is invalid.",
+    FailureCode.PAYLOAD_TOO_LARGE: "The request payload is too large.",
+    FailureCode.RATE_LIMITED_BY_GATEWAY: "The gateway rate limit was exceeded.",
+    FailureCode.SCHEMA_NOT_FOUND: "Schema not found.",
+    FailureCode.SCHEMA_VERSION_DISABLED: "Schema version is disabled.",
+    FailureCode.PROVIDER_AUTH_ERROR: "Provider authentication failed.",
+    FailureCode.PROVIDER_BAD_REQUEST: "The provider rejected the request.",
+    FailureCode.PROVIDER_RATE_LIMIT: "The provider rate limit was exceeded.",
+    FailureCode.PROVIDER_TIMEOUT: "The provider request timed out.",
+    FailureCode.PROVIDER_UNAVAILABLE: "The provider is unavailable.",
+    FailureCode.PROVIDER_REFUSAL: "The provider refused the request.",
+    FailureCode.CONTENT_POLICY_ERROR: "The request was blocked by content policy.",
+    FailureCode.JSON_PARSE_ERROR: "The provider output was not valid JSON.",
+    FailureCode.SCHEMA_VALIDATION_ERROR: (
+        "The provider output did not match the requested schema."
+    ),
+    FailureCode.BUSINESS_VALIDATION_ERROR: "The provider output violated business rules.",
+    FailureCode.VALIDATION_RETRY_EXHAUSTED: (
+        "The service could not produce trusted output for the requested schema."
+    ),
+    FailureCode.PROVIDER_RETRY_EXHAUSTED: "The provider retry budget was exhausted.",
+    FailureCode.DEADLINE_EXCEEDED: "The request deadline was exceeded.",
+    FailureCode.PERSISTENCE_ERROR: "The request could not be recorded safely.",
+    FailureCode.INTERNAL_ERROR: "An internal error occurred.",
+}
+
 
 def test_catalog_contains_exactly_the_plan_codes() -> None:
     assert set(FailureCode) == set(EXPECTED)
     assert set(CATALOG) == set(EXPECTED)
+    assert set(EXPECTED_MESSAGES) == set(EXPECTED)
 
 
 @pytest.mark.parametrize(("code", "expected"), EXPECTED.items())
@@ -112,6 +142,14 @@ def test_catalog_metadata_matches_plan(
 
 def test_internal_error_message_is_stable_and_safe() -> None:
     assert CATALOG[FailureCode.INTERNAL_ERROR].public_message == "An internal error occurred."
+
+
+@pytest.mark.parametrize(("code", "message"), EXPECTED_MESSAGES.items())
+def test_catalog_public_messages_are_exact_stable_contracts(
+    code: FailureCode,
+    message: str,
+) -> None:
+    assert CATALOG[code].public_message == message
 
 
 def test_failure_from_code_copies_catalog_metadata() -> None:

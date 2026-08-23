@@ -4,7 +4,18 @@ import enum
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Protocol, runtime_checkable
+from types import MappingProxyType
+from typing import Any, Protocol, cast, runtime_checkable
+
+
+def _deep_freeze(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return MappingProxyType({key: _deep_freeze(item) for key, item in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_deep_freeze(item) for item in value)
+    if isinstance(value, (set, frozenset)):
+        return frozenset(_deep_freeze(item) for item in value)
+    return value
 
 
 class ProviderErrorKind(enum.StrEnum):
@@ -52,6 +63,16 @@ class ProviderRequest:
             raise ValueError("max_output_tokens must be positive")
         if self.deadline.tzinfo is None or self.deadline.utcoffset() is None:
             raise ValueError("deadline must be timezone-aware")
+        object.__setattr__(
+            self,
+            "messages",
+            tuple(cast(Mapping[str, str], _deep_freeze(message)) for message in self.messages),
+        )
+        object.__setattr__(
+            self,
+            "json_schema",
+            cast(Mapping[str, Any], _deep_freeze(self.json_schema)),
+        )
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -62,6 +83,14 @@ class ProviderSuccess:
     provider_request_id: str | None
     finish_reason: str | None
     refused: bool
+
+    def __post_init__(self) -> None:
+        if self.payload is not None:
+            object.__setattr__(
+                self,
+                "payload",
+                cast(Mapping[str, Any], _deep_freeze(self.payload)),
+            )
 
 
 type ProviderOutcome = ProviderSuccess | ProviderError

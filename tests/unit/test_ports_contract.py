@@ -3,10 +3,12 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import FrozenInstanceError, fields
 from datetime import UTC, datetime, timedelta
+from typing import cast
 
 import pytest
 
 from structured_output_gateway.application.commands import GenerationCommand
+from structured_output_gateway.domain.classifier import FailureClassifier, PersistenceFailed
 from structured_output_gateway.domain.failures import FailureCode
 from structured_output_gateway.ports.provider import (
     LLMProvider,
@@ -55,6 +57,12 @@ class FakeRepository:
 
     def complete_failure(self, metadata: FailureMetadata) -> None:
         self.records.append(metadata)
+
+
+class FailingRepository(FakeRepository):
+    def record_request(self, metadata: RequestMetadata) -> None:
+        del metadata
+        raise PersistenceFailed("database unavailable")
 
 
 class FakeClock:
@@ -111,6 +119,50 @@ def test_provider_request_is_frozen() -> None:
         request.temperature = 1.0  # type: ignore[misc]
 
 
+def test_provider_request_defensively_freezes_nested_mappings() -> None:
+    message = {"role": "user", "content": "original"}
+    schema: dict[str, object] = {
+        "type": "object",
+        "required": ["x"],
+        "properties": {"x": {"type": "string"}},
+    }
+    request = ProviderRequest(
+        messages=(message,),
+        json_schema=schema,
+        model_alias="default",
+        max_output_tokens=10,
+        deadline=NOW,
+    )
+    message["content"] = "mutated"
+    schema["type"] = "array"
+    cast(list[str], schema["required"]).append("y")
+    cast(dict[str, object], cast(dict[str, object], schema["properties"])["x"])["type"] = "number"
+    assert request.messages[0]["content"] == "original"
+    assert request.json_schema["type"] == "object"
+    assert request.json_schema["required"] == ("x",)
+    properties = cast(Mapping[str, object], request.json_schema["properties"])
+    assert cast(Mapping[str, object], properties["x"])["type"] == "string"
+    with pytest.raises(TypeError):
+        request.json_schema["type"] = "array"  # type: ignore[index]
+
+
+def test_provider_success_defensively_freezes_nested_payload() -> None:
+    payload: dict[str, object] = {"result": {"items": ["a"]}}
+    success = ProviderSuccess(
+        payload=payload,
+        text=None,
+        usage=Usage(),
+        provider_request_id=None,
+        finish_reason="stop",
+        refused=False,
+    )
+    cast(list[str], cast(dict[str, object], payload["result"])["items"]).append("b")
+    result = cast(Mapping[str, object], success.payload["result"] if success.payload else {})
+    assert result["items"] == ("a",)
+    with pytest.raises(TypeError):
+        result["items"] = ()  # type: ignore[index]
+
+
 def test_repository_protocol_uses_only_structured_metadata() -> None:
     repository = FakeRepository()
     assert isinstance(repository, GenerationRepository)
@@ -131,6 +183,17 @@ def test_repository_protocol_uses_only_structured_metadata() -> None:
     assert "raw_input" not in field_names
     assert "raw_output" not in field_names
     assert "trusted_output" not in field_names
+
+
+def test_repository_hard_failure_maps_to_persistence_error() -> None:
+    repository = FailingRepository()
+    assert isinstance(repository, GenerationRepository)
+    metadata = RequestMetadata("req_1", "customer_profile", "1", NOW, 128)
+    with pytest.raises(PersistenceFailed) as exc_info:
+        repository.record_request(metadata)
+    failure = FailureClassifier.classify(exc_info.value)
+    assert failure.code is FailureCode.PERSISTENCE_ERROR
+    assert "database unavailable" not in failure.public_message
 
 
 def test_clock_id_and_telemetry_protocols_are_structural() -> None:

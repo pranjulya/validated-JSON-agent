@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from structured_output_gateway.domain.failures import Failure, FailureCode
+from structured_output_gateway.domain.failures import CATALOG, Failure, FailureCode, RetryDomain
 from structured_output_gateway.domain.policies import RetryAction, RetryBudget, RetryPolicy
 
 T0 = datetime(2026, 8, 24, 10, 0, tzinfo=UTC)
@@ -152,3 +152,23 @@ def test_validation_repair_stops_when_either_budget_is_exhausted(budget: RetryBu
 def test_deadline_stops_every_retry_domain(now: datetime) -> None:
     for code in (FailureCode.PROVIDER_TIMEOUT, FailureCode.JSON_PARSE_ERROR):
         assert RetryPolicy.decide(Failure.from_code(code), _budget(), now) is RetryAction.stop
+
+
+@pytest.mark.parametrize("code", CATALOG)
+def test_every_catalog_code_has_a_budgeted_and_deadline_decision(code: FailureCode) -> None:
+    failure = Failure.from_code(code)
+    expected = {
+        RetryDomain.never: RetryAction.stop,
+        RetryDomain.stop: RetryAction.stop,
+        RetryDomain.provider_retry: RetryAction.provider_retry,
+        RetryDomain.validation_repair: RetryAction.validation_repair,
+    }[failure.retry_domain]
+    assert RetryPolicy.decide(failure, _budget(), T0) is expected
+    exhausted_budget = {
+        RetryDomain.never: _budget(provider_calls_remaining=0, validation_repairs_remaining=0),
+        RetryDomain.stop: _budget(provider_calls_remaining=0, validation_repairs_remaining=0),
+        RetryDomain.provider_retry: _budget(provider_calls_remaining=0),
+        RetryDomain.validation_repair: _budget(validation_repairs_remaining=0),
+    }[failure.retry_domain]
+    assert RetryPolicy.decide(failure, exhausted_budget, T0) is RetryAction.stop
+    assert RetryPolicy.decide(failure, _budget(), T0 + timedelta(seconds=60)) is RetryAction.stop
