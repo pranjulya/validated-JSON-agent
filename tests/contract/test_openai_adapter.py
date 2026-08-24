@@ -5,7 +5,9 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
+import httpx
 import pytest
+from openai import OpenAI
 
 from structured_output_gateway.domain.schema_projection import (
     GATEWAY_SCHEMA_NAME_KEY,
@@ -61,6 +63,7 @@ def _request(**overrides: Any) -> ProviderRequest:
     values: dict[str, Any] = {
         "messages": ({"role": "user", "content": "data"},),
         "json_schema": {"type": "object"},
+        "schema_name": "customer_profile_v1",
         "model_alias": "default",
         "max_output_tokens": 4000,
         "deadline": datetime.now(UTC) + timedelta(seconds=60),
@@ -88,6 +91,50 @@ def test_happy_path_maps_payload_usage_and_id() -> None:
     assert fake.calls[0]["temperature"] == 0
     assert fake.calls[0]["response_format"]["type"] == "json_schema"
     assert fake.calls[0]["response_format"]["json_schema"]["strict"] is True
+    assert fake.calls[0]["response_format"]["json_schema"]["name"] == "customer_profile_v1"
+
+
+def test_real_sdk_can_serialize_and_send_frozen_provider_schema() -> None:
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "id": "chatcmpl-real-boundary",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "gpt-4o-mini",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {"role": "assistant", "content": '{"name":"A"}'},
+                    }
+                ],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            },
+        )
+
+    client = OpenAI(
+        api_key="test-key",
+        base_url="https://provider.invalid/v1",
+        http_client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    provider = OpenAICompatibleProvider(client, {"default": "gpt-4o-mini"})
+    projected = SchemaProjector.provider_schema(
+        CustomerProfileV1, capability=OPENAI_STRUCTURED_OUTPUT_STRICT
+    )
+
+    outcome = provider.generate(_request(json_schema=projected))
+
+    assert not isinstance(outcome, ProviderError)
+    assert len(requests) == 1
+    body = json.loads(requests[0].content)
+    sent_schema = body["response_format"]["json_schema"]["schema"]
+    assert sent_schema["properties"]["name"]["type"] == "string"
+    assert sent_schema["required"] == ["name", "email", "age"]
 
 
 def test_refusal_is_provider_error() -> None:

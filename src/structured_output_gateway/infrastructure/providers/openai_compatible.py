@@ -24,7 +24,7 @@ from structured_output_gateway.ports.provider import (
     ProviderRequest,
     ProviderSuccess,
     Usage,
-    to_json_data,
+    thaw_json_value,
 )
 
 _SCHEMA_NAME_RE = re.compile(r"[^A-Za-z0-9_-]")
@@ -51,12 +51,9 @@ def _clip_detail(detail: str) -> str:
     return detail[:_MAX_DETAIL]
 
 
-def _schema_name(schema: Mapping[str, Any]) -> str:
-    title = schema.get("title")
-    if isinstance(title, str) and title.strip():
-        cleaned = _SCHEMA_NAME_RE.sub("", title.strip())
-        return cleaned or "gateway_schema"
-    return "gateway_schema"
+def _schema_name(name: str) -> str:
+    cleaned = _SCHEMA_NAME_RE.sub("", name.strip())
+    return cleaned or "gateway_schema"
 
 
 def _map_status(status: int) -> ProviderError:
@@ -173,16 +170,7 @@ class OpenAICompatibleProvider:
         remaining = (request.deadline - datetime.now(UTC)).total_seconds()
         if remaining <= 0:
             return ProviderError(ProviderErrorKind.timeout, detail="deadline_exceeded")
-        schema_data = to_json_data(request.json_schema)
-        if not isinstance(schema_data, dict):
-            return ProviderError(ProviderErrorKind.bad_request, detail="invalid_json_schema")
-        schema = cast(dict[str, Any], schema_data)
-        raw_name = schema.pop(GATEWAY_SCHEMA_NAME_KEY, None)
-        name = raw_name if isinstance(raw_name, str) and raw_name.strip() else _schema_name(schema)
-        schema.pop("title", None)
-        messages = cast(list[Any], to_json_data(request.messages))
-        json.dumps(schema, allow_nan=False)
-        json.dumps(messages, allow_nan=False)
+        schema = cast(dict[str, Any], thaw_json_value(request.json_schema))
         kwargs: dict[str, Any] = {
             "model": model,
             "temperature": 0,
@@ -191,7 +179,7 @@ class OpenAICompatibleProvider:
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
-                    "name": name,
+                    "name": _schema_name(request.schema_name),
                     "strict": True,
                     "schema": schema,
                 },

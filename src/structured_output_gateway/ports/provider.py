@@ -8,34 +8,35 @@ from types import MappingProxyType
 from typing import Any, Protocol, cast, runtime_checkable
 
 
+class FrozenJSONArray(tuple[Any, ...]):
+    """Immutable marker for a value that entered the port as a JSON array."""
+
+
 def _deep_freeze(value: Any) -> Any:
     if isinstance(value, Mapping):
         return MappingProxyType({key: _deep_freeze(item) for key, item in value.items()})
-    if isinstance(value, (list, tuple)):
+    if isinstance(value, list):
+        return FrozenJSONArray(_deep_freeze(item) for item in value)
+    if isinstance(value, tuple):
         return tuple(_deep_freeze(item) for item in value)
     if isinstance(value, (set, frozenset)):
         return frozenset(_deep_freeze(item) for item in value)
     return value
 
 
-def _freeze_payload(value: Any) -> Any:
-    """Freeze JSON objects without turning arrays into tuples.
-
-    Tuples stay tuples so the parser can reject them as non-JSON.
-    """
+def thaw_json_value(value: Any) -> Any:
+    """Return plain JSON containers while rejecting non-JSON container types."""
     if isinstance(value, Mapping):
-        return MappingProxyType({key: _freeze_payload(item) for key, item in value.items()})
-    if isinstance(value, list):
-        return [_freeze_payload(item) for item in value]
-    return value
-
-
-def to_json_data(value: Any) -> Any:
-    """Undo MappingProxyType/tuple freeze into JSON-serializable dict/list."""
-    if isinstance(value, Mapping):
-        return {key: to_json_data(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [to_json_data(item) for item in value]
+        result: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise TypeError("JSON object keys must be strings")
+            result[key] = thaw_json_value(item)
+        return result
+    if isinstance(value, FrozenJSONArray):
+        return [thaw_json_value(item) for item in value]
+    if isinstance(value, (tuple, set, frozenset)):
+        raise TypeError("non-JSON container")
     return value
 
 
@@ -77,6 +78,7 @@ class ProviderRequest:
     model_alias: str
     max_output_tokens: int
     deadline: datetime
+    schema_name: str = "gateway_schema"
     temperature: float = 0.0
 
     def __post_init__(self) -> None:

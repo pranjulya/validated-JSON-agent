@@ -57,7 +57,7 @@ For agentic workers: work this phase only. Do not scaffold Phase 7+ (no parser, 
 - Second provider, automatic fallback (A-04 / ADR-012).
 - `/health/ready` LLM probe (A-11 forbids it).
 - Logging raw messages, schemas, or API keys.
-- Changing Phase 1 field contracts or Phase 4 port signatures (`LLMProvider.generate` stays as shipped).
+- Changing Phase 1 field contracts or `LLMProvider.generate`. The additive `ProviderRequest.schema_name` metadata field is the ADR-016 review correction.
 
 ---
 
@@ -83,7 +83,7 @@ For agentic workers: work this phase only. Do not scaffold Phase 7+ (no parser, 
 | D16 | `message.refusal` nonempty → `ProviderError(kind=refusal)`. `finish_reason == "content_filter"` → `content_policy`. Do **not** return `ProviderSuccess(refused=True)` from this adapter (the field remains on the type for fakes). | Classifier already maps those kinds. |
 | D17 | Exception map (SDK types / status), **not** message text: auth/401 → `auth`; 400/unprocessable/bad request → `bad_request`; 429 → `rate_limit`; timeout/deadline exceeded → `timeout`; connection/5xx → `unavailable`; else `unknown`. Anti-test: an auth error whose message contains `"timeout"` is still `auth`. | Phase 4 D8. |
 | D18 | `ProviderError.detail` is a short constant (`"http_401"`, `"sdk_timeout"`, `"refusal"`), max 64 chars, **never** the HTTP body, never the prompt. | Privacy §16.1. |
-| D19 | Structured-output JSON Schema **name** sent to the API: `{schema_name}_v{version}` with non `[A-Za-z0-9_-]` stripped, e.g. `customer_profile_v1`. The adapter does not receive `SchemaKey` today — derive a stable name from `json_schema["title"]` if present else `"gateway_schema"`. | SDK requires a name; do not invent a port field this phase. |
+| D19 | Structured-output JSON Schema **name** sent to the API: `{schema_name}_v{version}` with non `[A-Za-z0-9_-]` stripped, e.g. `customer_profile_v1`. `ProviderRequest.schema_name` carries that stable identifier beside the projected schema; default `"gateway_schema"` preserves compatibility for existing fakes. | ADR-016: projection deliberately removes titles, so the adapter must not infer schema identity from the projected document. |
 | D20 | No logging of prompts, keys, or payloads. Adapter is silent except raising/returning outcomes. | §16.1. |
 | D21 | Import boundary: extend scans so `infrastructure/` **may** import `openai`; `domain` / `ports` / `application` still must not. Update `test_ports_contract` grep that currently forbids `openai` anywhere under `src/`. | Phase 4 test would otherwise block the adapter. |
 | D22 | Do not add `IDEMPOTENCY_*`, metrics, or `prompt.build` spans. | Phase 13/14. |
@@ -119,6 +119,7 @@ V1 models after this: customer `age` becomes required + nullable integer without
 | `domain/schema_projection.py` | Real `provider_schema`; `ProjectionError`; capability required. |
 | `domain/registry.py` | Pass capability into projector (default registry + builder). |
 | `config.py` | `provider_api_key`, `provider_base_url`, `provider_model_aliases`. |
+| `ports/provider.py` | Add stable `schema_name` request metadata and JSON freeze/thaw markers; `LLMProvider.generate` is unchanged. |
 | `.env.example` | Document `OPENAI_API_KEY`, optional `GATEWAY_PROVIDER_BASE_URL`, `GATEWAY_MODEL_ALIASES=default=gpt-4o-mini`. |
 | `pyproject.toml` | Runtime `openai>=1.40,<2`. |
 | `tests/unit/test_schema_projection.py` | Provider **≠** public; capability required; fail-closed unions. |
