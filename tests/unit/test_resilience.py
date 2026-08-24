@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -15,18 +15,51 @@ from structured_output_gateway.ports.provider import (
     ProviderSuccess,
     Usage,
 )
+from structured_output_gateway.ports.time import Clock, RandomSource, Sleeper
 
 T0 = datetime(2026, 8, 24, 10, 0, tzinfo=UTC)
 
 
 class _CountingProvider(LLMProvider):
-    def __init__(self, outcome: ProviderSuccess | ProviderError) -> None:
-        self.outcome = outcome
+    def __init__(self, *outcomes: ProviderSuccess | ProviderError) -> None:
+        self.outcomes = list(outcomes)
         self.calls: list[ProviderRequest] = []
 
     def generate(self, request: ProviderRequest) -> ProviderSuccess | ProviderError:
         self.calls.append(request)
-        return self.outcome
+        return self.outcomes.pop(0)
+
+
+class _FakeClock(Clock):
+    def __init__(self, now: datetime = T0) -> None:
+        self.now_value = now
+
+    def now(self) -> datetime:
+        return self.now_value
+
+    def advance(self, seconds: float) -> None:
+        self.now_value += timedelta(seconds=seconds)
+
+
+class _FakeSleeper(Sleeper):
+    def __init__(self, clock: _FakeClock) -> None:
+        self._clock = clock
+        self.delays: list[float] = []
+
+    def sleep(self, seconds: float) -> None:
+        self.delays.append(seconds)
+        self._clock.advance(seconds)
+
+
+class _ScriptedRandom(RandomSource):
+    def __init__(self, choices: list[str]) -> None:
+        self._choices = choices
+        self.bounds: list[tuple[float, float]] = []
+
+    def uniform(self, minimum: float, maximum: float) -> float:
+        self.bounds.append((minimum, maximum))
+        choice = self._choices.pop(0)
+        return minimum if choice == "minimum" else maximum
 
 
 def _request() -> ProviderRequest:
@@ -40,7 +73,7 @@ def _request() -> ProviderRequest:
 
 
 def _budget() -> RetryBudget:
-    return RetryBudget(deadline=T0)
+    return RetryBudget(deadline=T0 + timedelta(seconds=60))
 
 
 def _success() -> ProviderSuccess:
@@ -55,15 +88,22 @@ def _success() -> ProviderSuccess:
 
 
 def test_resilient_provider_returns_a_successful_first_inner_call() -> None:
-    provider = _CountingProvider(_success())
+    success = _success()
+    provider = _CountingProvider(success)
+    clock = _FakeClock()
+    sleeper = _FakeSleeper(clock)
+    random = _ScriptedRandom([])
 
-    outcome = ResilientLLMProvider(provider).generate(_request(), _budget())
+    outcome = ResilientLLMProvider(provider, clock=clock, sleeper=sleeper, random=random).generate(
+        _request(), _budget()
+    )
 
-    assert outcome.result is provider.outcome
+    assert outcome.result is success
     assert outcome.provider_calls == 1
     assert outcome.provider_retries == 0
     assert outcome.terminal_failure is None
     assert len(provider.calls) == 1
+    assert sleeper.delays == []
 
 
 @pytest.mark.parametrize(
@@ -79,13 +119,72 @@ def test_resilient_provider_returns_a_successful_first_inner_call() -> None:
 def test_resilient_provider_stops_after_one_non_retryable_failure(
     kind: ProviderErrorKind, code: FailureCode
 ) -> None:
-    provider = _CountingProvider(ProviderError(kind, detail="timeout"))
+    failure = ProviderError(kind, detail="timeout")
+    provider = _CountingProvider(failure)
+    clock = _FakeClock()
+    sleeper = _FakeSleeper(clock)
+    random = _ScriptedRandom([])
 
-    outcome = ResilientLLMProvider(provider).generate(_request(), _budget())
+    outcome = ResilientLLMProvider(provider, clock=clock, sleeper=sleeper, random=random).generate(
+        _request(), _budget()
+    )
 
-    assert outcome.result is provider.outcome
+    assert outcome.result is failure
     assert outcome.provider_calls == 1
     assert outcome.provider_retries == 0
     assert outcome.terminal_failure is not None
     assert outcome.terminal_failure.code is code
     assert len(provider.calls) == 1
+    assert sleeper.delays == []
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "choices", "expected_delays", "expected_bounds"),
+    [
+        (
+            [ProviderError(ProviderErrorKind.timeout), _success()],
+            ["minimum"],
+            [0.0],
+            [(0.0, 0.25)],
+        ),
+        (
+            [ProviderError(ProviderErrorKind.rate_limit), _success()],
+            ["maximum"],
+            [0.25],
+            [(0.0, 0.25)],
+        ),
+        (
+            [
+                ProviderError(ProviderErrorKind.unavailable),
+                ProviderError(ProviderErrorKind.unavailable),
+                _success(),
+            ],
+            ["minimum", "maximum"],
+            [0.0, 0.5],
+            [(0.0, 0.25), (0.0, 0.5)],
+        ),
+    ],
+)
+def test_resilient_provider_retries_transient_outcomes_with_full_jitter_then_succeeds(
+    outcomes: list[ProviderSuccess | ProviderError],
+    choices: list[str],
+    expected_delays: list[float],
+    expected_bounds: list[tuple[float, float]],
+) -> None:
+    provider = _CountingProvider(*outcomes)
+    clock = _FakeClock()
+    sleeper = _FakeSleeper(clock)
+    random = _ScriptedRandom(choices)
+    request = _request()
+
+    outcome = ResilientLLMProvider(provider, clock=clock, sleeper=sleeper, random=random).generate(
+        request, _budget()
+    )
+
+    assert outcome.result is outcomes[-1]
+    assert outcome.provider_calls == len(outcomes)
+    assert outcome.provider_retries == len(outcomes) - 1
+    assert outcome.terminal_failure is None
+    assert provider.calls == [request] * len(outcomes)
+    assert sleeper.delays == expected_delays
+    assert random.bounds == expected_bounds
