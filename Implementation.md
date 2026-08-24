@@ -1755,11 +1755,68 @@ Keep `ValidationIssue` in domain. Do not put it under `api/` or reuse FastAPI/`R
 **Learn:** corrective prompting, bounded cost, retry-domain separation.  
 **Verify:** parse/schema/business repair scenarios; repeated signature stops early; total calls never exceed budget.
 
+<!-- Added by Grok (2026-08-24): Phase 10 was three lines. Executable plan: Implementation/Phase 10 implementation.md. Does not change repair counts, call budget, or schema semantics. -->
+
+**Grok review (2026-08-24).** The original Phase 10 goal is correct, but it does not lock when to emit `VALIDATION_RETRY_EXHAUSTED` versus keeping the concrete parse/schema/business code, whether truncation affects the no-progress hash, or that provider retries must stay in the Phase 9 wrapper. Without those, an implementer will `while invalid`, hash truncated prompts, or repair refusals.
+
+#### Phase 10 in scope *(added by Grok, 2026-08-24)*
+
+- Orchestrator executes `RetryAction.validation_repair` (Phase 8 only called `decide` and stopped).
+- At most two repairs / three logical attempts. Each repair is a new logical attempt via `PromptBuilder.repair` (Phase 5 port — do not inline templates).
+- A-10 signature: SHA-256 of uncapped canonical JSON (or raw parse payload if JSON did not parse) plus the sorted unique issue-code set. Repeated signature stops even if repairs remain.
+- Prior output placed in the repair prompt is capped at **8192** UTF-8 bytes (configurable, hard bound below 100 KiB). Truncation does not change the hash.
+- Repair issues capped at 20, path-then-code. No stack traces, source text, or provider bodies.
+- Tests: parse / schema / business repair-to-success; identical invalid output; call budget and deadline beat remaining repairs.
+
+#### Phase 10 out of scope *(added by Grok, 2026-08-24)*
+
+- POST `/v1/generations` → Phase 11.
+- A second prompt-builder implementation (Phase 5).
+- Re-implementing provider jitter inside the repair `for` loop (Phase 9).
+- New codes (`NO_PROGRESS`, `CANCELLED`). No-progress terminals use `VALIDATION_RETRY_EXHAUSTED` + `cause_code`.
+- Returning exhausted when **no** repair ran (deadline / call budget / non-repairable): keep the concrete failure.
+
+#### Phase 10 contracts *(added by Grok, 2026-08-24)*
+
+1. Do not repair refusals, policy, provider auth, unknown/disabled schemas, persist errors, or all-non-repairable business issues.
+2. `repaired=true` only on success with `validation_retries >= 1`. `logical_attempts` counts output attempts, not inner provider retries.
+3. Earliest exhausted bound wins: deadline and the 5-call cap stop even if repairs remain.
+4. Failure.issues stay on the exhausted object so Phase 11 can map public `details`.
+
 ### Phase 11 — Generation API
 
 **Build:** POST endpoint, static API-key auth, per-process limits, stable errors (max 20 details), response metadata.  
 **Learn:** transport/domain separation and HTTP semantics.  
 **Verify:** OpenAPI and API contract tests cover every terminal category.
+
+<!-- Added by Grok (2026-08-24): Phase 11 expansion. Executable plan: Implementation/Phase 11 implementation.md. Rate/concurrency numeric defaults were unspecified; locking them is implementation, not a new product limiter store. -->
+
+**Grok review (2026-08-24).** Phase 11 is the HTTP adapter for Phases 8–10. The original text names auth, limits, and envelopes but not body `extra=forbid`, alias policy, FastAPI's default `detail` leak, whether `Idempotency-Key` is honored early, or limiter defaults. Phase 15 still owns production hardening and the multi-instance limiter write-up; this phase ships the first in-process limiter so FR-022 is not vacant.
+
+#### Phase 11 in scope *(added by Grok, 2026-08-24)*
+
+- `POST /v1/generations` thin route: HTTP ↔ `GenerationCommand` / `GenerationOutcome`. No retry logic in the handler.
+- Static bearer auth already on `/v1/*` (A-05). Success body §14.2; errors §14.3 with `details` `{code, path}` only, cap 20.
+- Request DTO `extra="forbid"`; `input` non-empty after trim; `provider`/`model` exactly `"default"`.
+- Input UTF-8 > 100 KiB → 413 `PAYLOAD_TOO_LARGE` before the orchestrator.
+- Per-process rate (default 60/min per key) and concurrency (default 8 per key). Both 429 `RATE_LIMITED_BY_GATEWAY`, `retryable: true`. No Redis (A-06).
+- `RequestValidationError` remapped to the catalog envelope (no FastAPI `detail` array).
+- OpenAPI/contract tests for every **reachable** terminal code.
+
+#### Phase 11 out of scope *(added by Grok, 2026-08-24)*
+
+- `Idempotency-Key` replay / AES-GCM / `IDEMPOTENCY_CONFLICT` → Phase 13. Header ignored; duplicate POSTs generate twice.
+- PostgreSQL → Phase 12. Keep the repository port + test fake.
+- Per-client schema allowlist / `FORBIDDEN` → default all callable schemas.
+- Prometheus/OTel exporters → Phase 14.
+- Production key hardening and multi-instance limiter documentation → Phase 15.
+
+#### Phase 11 contracts *(added by Grok, 2026-08-24)*
+
+1. Route does not import SDKs or contain schema-name branches. `X-Request-ID` equals JSON `request_id`.
+2. Persist-fail-closed after a trusted model → 503 `PERSISTENCE_ERROR` with **no** `data`.
+3. `INTERNAL_ERROR` public message is a catalog constant; never `str(exc)`.
+4. Limiter map is keyed by a hash of the API key, not the raw secret. Unauthenticated traffic uses a separate `"unauthenticated"` bucket.
 
 ### Phase 12 — Persistence and Migrations
 
