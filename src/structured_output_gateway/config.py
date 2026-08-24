@@ -37,6 +37,7 @@ class Settings(BaseSettings):
         default_factory=lambda: dict(_DEFAULT_MODEL_ALIASES),
         validation_alias=AliasChoices("GATEWAY_MODEL_ALIASES", "provider_model_aliases"),
     )
+    repair_prior_output_max_bytes: int = Field(default=8192, ge=1, le=65535)
 
     @field_validator("api_keys", mode="before")
     @classmethod
