@@ -16,3 +16,15 @@ class IdFactory(Protocol):
     def request_id(self) -> str:
         """Return a request identifier beginning with ``req_``."""
         ...
+
+
+@runtime_checkable
+class Sleeper(Protocol):
+    def sleep(self, seconds: float) -> None: ...
+
+    def called_delays(self) -> tuple[float, ...]: ...
+
+
+@runtime_checkable
+class RandomSource(Protocol):
+    def uniform(self, a: float, b: float) -> float: ...

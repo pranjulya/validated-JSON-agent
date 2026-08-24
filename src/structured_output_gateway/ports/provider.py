@@ -55,6 +55,26 @@ class ProviderErrorKind(enum.StrEnum):
 class ProviderError:
     kind: ProviderErrorKind
     detail: str | None = None
+    retry_after_seconds: float | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ResilientOutcome:
+    result: ProviderSuccess | ProviderError
+    provider_calls: int
+    provider_retries: int
+    terminal_failure: Any | None = None  # typed as Failure in ports above; keep loosely typed here
+
+
+class ResilientProvider(Protocol):
+    def generate(
+        self,
+        request: ProviderRequest,
+        budget: Any,
+        cancelled: Any | None = None,
+    ) -> ResilientOutcome:
+        """Resilient generate with budget + deadline + cancellation awareness."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)

@@ -18,7 +18,7 @@ from structured_output_gateway.ports.provider import (
     ProviderRequest,
     Usage,
 )
-from structured_output_gateway.ports.time import Clock, IdFactory
+from structured_output_gateway.ports.time import Clock, IdFactory, RandomSource, Sleeper
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +57,8 @@ class StructuredGenerationService:
         id_factory: IdFactory,
         max_output_tokens: int = 4000,
         deadline_seconds: int = 60,
+        sleeper: Sleeper | None = None,
+        random_source: RandomSource | None = None,
     ) -> None:
         self._registry = registry
         self._provider = provider
@@ -64,6 +66,8 @@ class StructuredGenerationService:
         self._id_factory = id_factory
         self._max_output_tokens = max_output_tokens
         self._deadline_seconds = deadline_seconds
+        self._sleeper = sleeper
+        self._random_source = random_source
 
     def generate(self, command: GenerationCommand) -> GenerationOutcome:
         request_id = self._id_factory.request_id()
@@ -95,7 +99,7 @@ class StructuredGenerationService:
             )
 
         deadline = self._clock.now() + timedelta(seconds=self._deadline_seconds)
-        _budget = RetryBudget(deadline=deadline)
+        budget = RetryBudget(deadline=deadline)
 
         prompt = PromptBuilder.initial(definition, command.input)
         provider_request = ProviderRequest(
@@ -109,6 +113,56 @@ class StructuredGenerationService:
             deadline=deadline,
             schema_name=f"{definition.key.name}_v{definition.key.version}",
         )
+
+        if self._sleeper is not None and self._random_source is not None:
+            from structured_output_gateway.infrastructure.providers.resilience import (
+                ResilientLLMProvider,
+            )
+
+            resilient = ResilientLLMProvider(
+                self._provider, self._clock, self._sleeper, self._random_source
+            )
+            res = resilient.generate(provider_request, budget)
+            if isinstance(res.result, ProviderError):
+                failure = FailureClassifier.classify(res.result)
+                if res.terminal_failure is not None:
+                    failure = res.terminal_failure
+                return GenerationFailure(
+                    request_id=request_id,
+                    schema_name=command.schema_name,
+                    schema_version=command.schema_version,
+                    failure=failure,
+                    attempts=1,
+                    provider_calls=res.provider_calls,
+                    usage=None,
+                )
+            from structured_output_gateway.ports.provider import ProviderSuccess
+
+            assert isinstance(res.result, ProviderSuccess)
+            outcome_resilient: ProviderSuccess = res.result
+            try:
+                result = run_pipeline(outcome_resilient, definition, command.input)
+            except Exception as exc:
+                failure = FailureClassifier.classify(exc)
+                return GenerationFailure(
+                    request_id=request_id,
+                    schema_name=command.schema_name,
+                    schema_version=command.schema_version,
+                    failure=failure,
+                    attempts=1,
+                    provider_calls=res.provider_calls,
+                    usage=outcome_resilient.usage,
+                )
+            return GenerationResult(
+                request_id=request_id,
+                schema_name=command.schema_name,
+                schema_version=command.schema_version,
+                model=result.model,
+                canonical_json=result.canonical_json,
+                attempts=1,
+                provider_calls=res.provider_calls,
+                usage=outcome_resilient.usage,
+            )
 
         outcome = self._provider.generate(provider_request)
         if isinstance(outcome, ProviderError):
