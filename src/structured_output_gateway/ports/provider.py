@@ -7,6 +7,10 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any, Protocol, cast, runtime_checkable
 
+from structured_output_gateway.domain.failures import Failure
+from structured_output_gateway.domain.policies import RetryBudget
+from structured_output_gateway.ports.time import CancellationToken
+
 
 class FrozenJSONArray(tuple[Any, ...]):
     """Immutable marker for a value that entered the port as a JSON array."""
@@ -55,6 +59,7 @@ class ProviderErrorKind(enum.StrEnum):
 class ProviderError:
     kind: ProviderErrorKind
     detail: str | None = None
+    retry_after_seconds: float | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,8 +124,28 @@ class ProviderSuccess:
 type ProviderOutcome = ProviderSuccess | ProviderError
 
 
+@dataclass(frozen=True, slots=True)
+class ResilientOutcome:
+    result: ProviderOutcome
+    provider_calls: int
+    provider_retries: int
+    terminal_failure: Failure | None = None
+
+
 @runtime_checkable
 class LLMProvider(Protocol):
     def generate(self, request: ProviderRequest) -> ProviderOutcome:
         """Return a normalized provider success or failure."""
+        ...
+
+
+@runtime_checkable
+class ResilientProvider(Protocol):
+    def generate(
+        self,
+        request: ProviderRequest,
+        budget: RetryBudget,
+        cancelled: CancellationToken | None = None,
+    ) -> ResilientOutcome:
+        """Execute a bounded resilient provider call."""
         ...

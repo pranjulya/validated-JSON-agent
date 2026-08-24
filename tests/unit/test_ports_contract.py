@@ -12,8 +12,12 @@ from structured_output_gateway.domain.classifier import FailureClassifier, Persi
 from structured_output_gateway.domain.failures import FailureCode
 from structured_output_gateway.ports.provider import (
     LLMProvider,
+    ProviderError,
+    ProviderErrorKind,
     ProviderRequest,
     ProviderSuccess,
+    ResilientOutcome,
+    ResilientProvider,
     Usage,
     thaw_json_value,
 )
@@ -25,7 +29,13 @@ from structured_output_gateway.ports.repository import (
     SuccessMetadata,
 )
 from structured_output_gateway.ports.telemetry import Telemetry
-from structured_output_gateway.ports.time import Clock, IdFactory
+from structured_output_gateway.ports.time import (
+    CancellationToken,
+    Clock,
+    IdFactory,
+    RandomSource,
+    Sleeper,
+)
 
 NOW = datetime(2026, 8, 24, 12, 0, tzinfo=UTC)
 
@@ -76,6 +86,36 @@ class FakeIdFactory:
         return "req_0123456789abcdef"
 
 
+class FakeSleeper:
+    def sleep(self, seconds: float) -> None:
+        self.seconds = seconds
+
+
+class FakeRandomSource:
+    def uniform(self, minimum: float, maximum: float) -> float:
+        return minimum + (maximum - minimum) / 2
+
+
+class FakeResilientProvider:
+    def generate(
+        self,
+        request: ProviderRequest,
+        budget: object,
+        cancelled: CancellationToken | None = None,
+    ) -> ResilientOutcome:
+        del request, budget, cancelled
+        return ResilientOutcome(
+            result=ProviderError(ProviderErrorKind.timeout, retry_after_seconds=2.0),
+            provider_calls=1,
+            provider_retries=0,
+            terminal_failure=None,
+        )
+
+
+def _not_cancelled() -> bool:
+    return False
+
+
 class FakeTelemetry:
     def __init__(self) -> None:
         self.events: list[tuple[str, Mapping[str, object]]] = []
@@ -118,6 +158,28 @@ def test_provider_request_is_frozen() -> None:
     )
     with pytest.raises(FrozenInstanceError):
         request.temperature = 1.0  # type: ignore[misc]
+
+
+def test_provider_error_carries_optional_retry_after_seconds() -> None:
+    error = ProviderError(
+        ProviderErrorKind.rate_limit,
+        detail="http_429",
+        retry_after_seconds=2.0,
+    )
+    assert error.retry_after_seconds == 2.0
+
+
+def test_resilient_outcome_keeps_inner_call_metadata() -> None:
+    outcome = ResilientOutcome(
+        result=ProviderError(ProviderErrorKind.timeout),
+        provider_calls=3,
+        provider_retries=2,
+        terminal_failure=None,
+    )
+    assert outcome.provider_calls == 3
+    assert outcome.provider_retries == 2
+    with pytest.raises(FrozenInstanceError):
+        outcome.provider_calls = 4  # type: ignore[misc]
 
 
 def test_provider_request_defensively_freezes_nested_mappings() -> None:
@@ -210,3 +272,17 @@ def test_clock_id_and_telemetry_protocols_are_structural() -> None:
     assert telemetry.events == [
         ("generation.received", {"schema": "customer_profile", "version": "1"})
     ]
+
+
+def test_resilience_time_and_provider_ports_are_structural() -> None:
+    sleeper = FakeSleeper()
+    random = FakeRandomSource()
+    provider = FakeResilientProvider()
+    cancelled: CancellationToken = _not_cancelled
+    assert isinstance(sleeper, Sleeper)
+    assert isinstance(random, RandomSource)
+    assert isinstance(provider, ResilientProvider)
+    sleeper.sleep(0.25)
+    assert sleeper.seconds == 0.25
+    assert random.uniform(0.0, 0.25) == 0.125
+    assert cancelled() is False
