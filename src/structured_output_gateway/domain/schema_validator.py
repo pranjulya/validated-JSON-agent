@@ -80,8 +80,8 @@ class SchemaValidator:
                 details = cast(Mapping[str, Any], error)
                 path = _dot_path(tuple(details.get("loc") or ()))
                 mapped = _TYPE_TO_SCHEMA_CODE.get(
-                str(details.get("type") or "value_error"), "SCHEMA_CONSTRAINT_VIOLATION"
-            )
+                    str(details.get("type") or "value_error"), "SCHEMA_CONSTRAINT_VIOLATION"
+                )
             issues.append(
                 SchemaRepairIssue(
                     code=mapped,  # type: ignore[arg-type]

@@ -15,6 +15,7 @@ from structured_output_gateway.ports.provider import (
     ProviderRequest,
     ProviderSuccess,
     Usage,
+    thaw_json_value,
 )
 from structured_output_gateway.ports.repository import (
     AttemptMetadata,
@@ -139,7 +140,7 @@ def test_provider_request_defensively_freezes_nested_mappings() -> None:
     cast(dict[str, object], cast(dict[str, object], schema["properties"])["x"])["type"] = "number"
     assert request.messages[0]["content"] == "original"
     assert request.json_schema["type"] == "object"
-    assert request.json_schema["required"] == ("x",)
+    assert thaw_json_value(request.json_schema["required"]) == ["x"]
     properties = cast(Mapping[str, object], request.json_schema["properties"])
     assert cast(Mapping[str, object], properties["x"])["type"] == "string"
     with pytest.raises(TypeError):
@@ -158,7 +159,7 @@ def test_provider_success_defensively_freezes_nested_payload() -> None:
     )
     cast(list[str], cast(dict[str, object], payload["result"])["items"]).append("b")
     result = cast(Mapping[str, object], success.payload["result"] if success.payload else {})
-    assert result["items"] == ["a"]
+    assert thaw_json_value(result["items"]) == ["a"]
     with pytest.raises(TypeError):
         result["items"] = ()  # type: ignore[index]
 
