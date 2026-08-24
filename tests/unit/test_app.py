@@ -62,7 +62,8 @@ def test_api_keys_parsing_trims_and_drops_empty() -> None:
 
 
 def test_no_generation_route_yet(client: TestClient) -> None:
-    assert client.post("/v1/generations", json={}).status_code == 404
+    response = client.post("/v1/generations", json={})  # no auth -> 401 now that route exists in Phase 11
+    assert response.status_code == 401
 
 
 def test_create_app_without_openai_key() -> None:

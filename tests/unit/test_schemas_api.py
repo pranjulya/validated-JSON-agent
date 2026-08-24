@@ -168,8 +168,10 @@ def test_api_error_modules_do_not_duplicate_catalog_messages() -> None:
 
 def test_post_generations_still_404() -> None:
     client = _client()
+    # Phase 11: route now exists; invalid body maps to 422 REQUEST_VALIDATION_ERROR
     response = client.post("/v1/generations", headers=_auth("k"), json={})
-    assert response.status_code == 404
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "REQUEST_VALIDATION_ERROR"
 
 
 def test_envelope_never_leaks_key_material() -> None:

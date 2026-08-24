@@ -10,3 +10,4 @@ class GenerationCommand:
     input: str
     provider_alias: str = "default"
     model_alias: str = "default"
+    request_id: str | None = None

@@ -38,6 +38,9 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("GATEWAY_MODEL_ALIASES", "provider_model_aliases"),
     )
     repair_prior_output_max_bytes: int = Field(default=8192, ge=1, le=65535)
+    rate_limit_per_minute: int = Field(default=60, ge=1)
+    max_concurrency: int = Field(default=8, ge=1)
+    max_input_bytes: int = Field(default=102400, ge=1, description="Max UTF-8 bytes for generation input")
 
     @field_validator("api_keys", mode="before")
     @classmethod
