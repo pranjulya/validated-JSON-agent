@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from structured_output_gateway.domain.classifier import FailureClassifier
+from structured_output_gateway.domain.failures import Failure, FailureCode, RetryDomain
 from structured_output_gateway.domain.policies import RetryAction, RetryBudget, RetryPolicy
 from structured_output_gateway.ports.provider import (
     LLMProvider,
@@ -55,11 +56,20 @@ class ResilientLLMProvider:
             failure = FailureClassifier.classify(result)
             action = RetryPolicy.decide(failure, current_budget, self._clock.now())
             if action is not RetryAction.provider_retry:
+                terminal_failure = failure
+                if failure.retry_domain is RetryDomain.provider_retry and (
+                    current_budget.provider_calls_remaining == 0
+                    or (provider_retries > 0 and current_budget.provider_retries_remaining == 0)
+                ):
+                    terminal_failure = Failure.from_code(
+                        FailureCode.PROVIDER_RETRY_EXHAUSTED,
+                        cause_code=failure.code,
+                    )
                 return ResilientOutcome(
                     result=result,
                     provider_calls=provider_calls,
                     provider_retries=provider_retries,
-                    terminal_failure=failure,
+                    terminal_failure=terminal_failure,
                 )
 
             maximum_delay = min(CAP_DELAY_SECONDS, BASE_DELAY_SECONDS * (2**provider_retries))

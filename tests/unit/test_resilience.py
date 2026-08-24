@@ -185,6 +185,80 @@ def test_resilient_provider_retries_transient_outcomes_with_full_jitter_then_suc
     assert outcome.provider_calls == len(outcomes)
     assert outcome.provider_retries == len(outcomes) - 1
     assert outcome.terminal_failure is None
-    assert provider.calls == [request] * len(outcomes)
+    assert all(call is request for call in provider.calls)
     assert sleeper.delays == expected_delays
     assert random.bounds == expected_bounds
+
+
+@pytest.mark.parametrize(
+    ("kind", "cause_code"),
+    [
+        (ProviderErrorKind.timeout, FailureCode.PROVIDER_TIMEOUT),
+        (ProviderErrorKind.rate_limit, FailureCode.PROVIDER_RATE_LIMIT),
+    ],
+)
+def test_resilient_provider_returns_exhausted_failure_after_transient_retry_streak(
+    kind: ProviderErrorKind, cause_code: FailureCode
+) -> None:
+    failures = [ProviderError(kind) for _ in range(3)]
+    provider = _CountingProvider(*failures)
+    clock = _FakeClock()
+    sleeper = _FakeSleeper(clock)
+    random = _ScriptedRandom(["minimum", "minimum"])
+
+    outcome = ResilientLLMProvider(provider, clock=clock, sleeper=sleeper, random=random).generate(
+        _request(), _budget()
+    )
+
+    assert outcome.result is failures[-1]
+    assert outcome.provider_calls == 3
+    assert outcome.provider_retries == 2
+    assert outcome.terminal_failure is not None
+    assert outcome.terminal_failure.code is FailureCode.PROVIDER_RETRY_EXHAUSTED
+    assert outcome.terminal_failure.cause_code is cause_code
+    assert len(provider.calls) == 3
+    assert sleeper.delays == [0.0, 0.0]
+
+
+def test_resilient_provider_returns_exhausted_failure_when_call_budget_ends_after_timeout() -> None:
+    failure = ProviderError(ProviderErrorKind.timeout)
+    provider = _CountingProvider(failure)
+    clock = _FakeClock()
+    sleeper = _FakeSleeper(clock)
+    random = _ScriptedRandom([])
+    budget = RetryBudget(deadline=T0 + timedelta(seconds=60), provider_calls_remaining=1)
+
+    outcome = ResilientLLMProvider(provider, clock=clock, sleeper=sleeper, random=random).generate(
+        _request(), budget
+    )
+
+    assert outcome.result is failure
+    assert outcome.provider_calls == 1
+    assert outcome.provider_retries == 0
+    assert outcome.terminal_failure is not None
+    assert outcome.terminal_failure.code is FailureCode.PROVIDER_RETRY_EXHAUSTED
+    assert outcome.terminal_failure.cause_code is FailureCode.PROVIDER_TIMEOUT
+    assert len(provider.calls) == 1
+    assert sleeper.delays == []
+
+
+def test_resilient_provider_preserves_first_transient_failure_with_zero_retry_budget() -> None:
+    failure = ProviderError(ProviderErrorKind.timeout)
+    provider = _CountingProvider(failure)
+    clock = _FakeClock()
+    sleeper = _FakeSleeper(clock)
+    random = _ScriptedRandom([])
+    budget = RetryBudget(deadline=T0 + timedelta(seconds=60), provider_retries_remaining=0)
+
+    outcome = ResilientLLMProvider(provider, clock=clock, sleeper=sleeper, random=random).generate(
+        _request(), budget
+    )
+
+    assert outcome.result is failure
+    assert outcome.provider_calls == 1
+    assert outcome.provider_retries == 0
+    assert outcome.terminal_failure is not None
+    assert outcome.terminal_failure.code is FailureCode.PROVIDER_TIMEOUT
+    assert outcome.terminal_failure.cause_code is None
+    assert len(provider.calls) == 1
+    assert sleeper.delays == []
