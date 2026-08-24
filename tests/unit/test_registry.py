@@ -12,6 +12,10 @@ from structured_output_gateway.domain.registry import (
     SchemaVersionDisabled,
     build_default_registry,
 )
+from structured_output_gateway.domain.schema_projection import (
+    OPENAI_STRUCTURED_OUTPUT_STRICT,
+    SchemaProjector,
+)
 from structured_output_gateway.domain.schemas.customer_profile_v1 import CustomerProfileV1
 from structured_output_gateway.domain.types import CanonicalModel
 from structured_output_gateway.domain.validators.customer_profile_v1 import (
@@ -49,7 +53,7 @@ def test_default_entry_has_required_fields() -> None:
         assert definition.business_validator is not None
         assert isinstance(definition.public_schema, dict)
         assert isinstance(definition.provider_schema, dict)
-        assert definition.public_schema == definition.provider_schema
+        assert definition.public_schema != definition.provider_schema
         assert definition.public_schema is not definition.provider_schema
         assert definition.max_output_tokens == 4000
         assert definition.owner
@@ -249,8 +253,12 @@ def test_resolve_does_not_mutate() -> None:
     assert registry.list_callable() == registry.list_callable()
 
 
-def test_provider_schema_is_deepcopy_of_public() -> None:
+def test_provider_schema_is_projected_copy() -> None:
     registry = build_default_registry()
     definition = registry.resolve(SchemaKey(name="customer_profile", version="1"))
-    assert definition.public_schema == definition.provider_schema
+    assert definition.public_schema != definition.provider_schema
     assert definition.public_schema is not definition.provider_schema
+    expected = SchemaProjector.provider_schema(
+        CustomerProfileV1, capability=OPENAI_STRUCTURED_OUTPUT_STRICT
+    )
+    assert definition.provider_schema == expected

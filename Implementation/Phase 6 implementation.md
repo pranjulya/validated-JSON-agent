@@ -1,7 +1,7 @@
 # Phase 6 — Provider Adapter: Implementation Plan
 
 > **Document role:** Executable Phase 6 plan. Product contracts still live in `Implementation.md`. If this file and `Implementation.md` conflict, stop and surface it — do not silently pick a side.  
-> **Status:** Ready to implement (Grok, 2026-08-24).  
+> **Status:** Implemented (Grok, 2026-08-24).  
 > **Source of truth:** `Implementation.md` §22 Phase 6, §10.1–10.2 adapter + capability, FR-006 / FR-023, A-03 / A-04 / A-11 / ADR-003 / ADR-005 / ADR-014, §8.3–8.4 `LLMProvider`, §9.2 startup projection, §18.5 contract tests, §20 layout, §25.  
 > **Depends on:** Phase 3 `SchemaProjector` (passthrough today) + provider goldens; Phase 4 `LLMProvider` / `ProviderRequest` / `ProviderOutcome` / `ProviderErrorKind`. **Does not require Phase 5 or 7.** Messages on `ProviderRequest` are already a tuple of role/content maps.  
 > **Authorship:** Grok. Locked decisions in §3 keep this phase at **one OpenAI-compatible adapter + real provider-safe projection**. No orchestrator, no retries, no POST `/v1/generations`.
@@ -316,13 +316,13 @@ Commit after each green task.
 
 | Question | Answer |
 |---|---|
-| Why not send `model_json_schema()` to OpenAI? | | 
-| Why drop `pattern`/`format` instead of failing startup? | |
-| Why fail startup on `oneOf` two objects? | |
-| Why mock our client Protocol instead of `httpx`? | |
-| Why is the adapter not constructed in `create_app` yet? | |
-| Simpler alternative rejected (prompt-only `json_object`)? | |
-| Future metric? (`structured_generation_provider_calls_total`) — **do not add this phase** | |
+| Why not send `model_json_schema()` to OpenAI? | The vendor rejects application keywords (`format`, `pattern`, optional fields). Public discovery must keep the application contract. |
+| Why drop `pattern`/`format` instead of failing startup? | They are generation hints; Pydantic still enforces them. Failing would block V1 models that are otherwise representable. |
+| Why fail startup on `oneOf` two objects? | There is no lossless vendor encoding; shipping a weaker type would change application semantics (ADR-014). |
+| Why mock our client Protocol instead of `httpx`? | The owned boundary is `chat.completions.create`. Patching HTTP or SDK internals couples tests to vendor layout. |
+| Why is the adapter not constructed in `create_app` yet? | POST generate is still 404; requiring `OPENAI_API_KEY` would break discovery and local tests. |
+| Simpler alternative rejected (prompt-only `json_object`)? | FR-006 requires native structured output. A second mode is optional learning, not V1 production. |
+| Future metric? (`structured_generation_provider_calls_total`) — **do not add this phase** | Count provider calls by alias/outcome in Phase 14; do not add labels this phase. |
 
 ---
 
