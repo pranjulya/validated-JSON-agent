@@ -1686,11 +1686,68 @@ Keep `ValidationIssue` in domain. Do not put it under `api/` or reuse FastAPI/`R
 **Learn:** application orchestration versus domain/infrastructure logic.  
 **Verify:** all three schemas succeed through fakes; counters and state transitions are exact.
 
+<!-- Added by Grok (2026-08-24): Phase 8 was three lines. Executable plan: Implementation/Phase 8 implementation.md. Does not change retry limits, schema semantics, or public HTTP. -->
+
+**Grok review (2026-08-24).** The original Phase 8 goal is correct, but it does not lock the order of RECEIVED-before-spend, what happens when `RetryPolicy.decide` returns retry/repair **before those loops exist**, or whether persist-after-success is in this phase. Without those, an implementer will steal Phase 9 sleep, Phase 10 repair, or Phase 11 HTTP. Depends on Phases 4–7; do not stub them inside the orchestrator.
+
+#### Phase 8 in scope *(added by Grok, 2026-08-24)*
+
+- `StructuredGenerationService.generate(command) -> GenerationResult | Failure` in `application/structured_generation.py`.
+- One logical attempt. Happy-path metadata: `logical_attempts=1`, `provider_calls=1`, `validation_retries=0`, `provider_retries=0`, `repaired=false`.
+- Resolve schema once; unknown/disabled fail before prompt and provider (FR-004).
+- Write `RECEIVED` before the provider call; fail closed on that write (A-02 / FR-025).
+- After a trusted model, `complete_success` up to three times with **no sleep**; if it still fails, `PERSISTENCE_ERROR` and **do not return** the payload.
+- Classify every failure and call `RetryPolicy.decide` for the record — then **stop**. Do not execute `provider_retry` or `validation_repair`.
+- Tests use fakes at owned ports (provider, prompt builder, repository, clock, ids, telemetry) plus the real Phase 7 pipeline for the three schema-success fixtures.
+
+#### Phase 8 out of scope *(added by Grok, 2026-08-24)*
+
+- Resilience wrapper, jitter, `Retry-After`, cancellation token → Phase 9.
+- Repair prompts, second logical attempt, no-progress hash, 8 KiB cap → Phase 10.
+- POST `/v1/generations` → Phase 11. The route stays 404.
+- PostgreSQL / Alembic → Phase 12. Repository is a port + test fake.
+- Returning `PROVIDER_RETRY_EXHAUSTED` / `VALIDATION_RETRY_EXHAUSTED` after a single attempt (those codes require a loop that actually retried).
+
+#### Phase 8 contracts *(added by Grok, 2026-08-24)*
+
+1. Canonical `data` comes from the validated Pydantic instance, never the provider mapping.
+2. Orchestrator has no schema-name `if/elif`, no SDK, no SQL, no FastAPI types.
+3. Repository events are metadata-only (no raw input/output/email).
+4. Refusal/policy is not disguised as validation.
+
 ### Phase 9 — Provider Resilience
 
 **Build:** transient retry wrapper, full jitter, 60-second deadline/cancellation, total call budget.  
 **Learn:** retry safety, backoff, amplification.  
 **Verify:** fake clock tests prove limits; non-retryable failures call provider once; deadline beats remaining retry counts.
+
+<!-- Added by Grok (2026-08-24): Phase 9 expansion. Executable plan: Implementation/Phase 9 implementation.md. Backoff numbers were unspecified; locking them is implementation, not a product-limit change. -->
+
+**Grok review (2026-08-24).** Phase 9 is the **provider retry domain only** (§13.1). The original text names jitter, deadline, and call budget but not the jitter formula, `Retry-After` parsing, where sleep lives, or how wrapper call counts surface in Phase 8 metadata. Those gaps would duplicate retries in the orchestrator or repair invalid JSON here.
+
+#### Phase 9 in scope *(added by Grok, 2026-08-24)*
+
+- `infrastructure/providers/resilience.py`: wrapper around inner `LLMProvider`.
+- Retry only `rate_limit` / `timeout` / `unavailable`. Classify via `FailureClassifier`; `RetryPolicy.decide` remains **pure** (no sleep).
+- Exponential **full jitter**: `uniform(0, min(8.0, 0.25 * 2**retry_index))` seconds; `retry_index` starts at 0. Integer-second `Retry-After` replaces jitter only when it fits the remaining deadline.
+- Fake clock, fake RNG, injected `Sleeper`. Unit tests must not `time.sleep` for backoff.
+- Deadline and total `provider_calls_remaining` beat remaining retry counts. Cancellation: no further inner calls; **do not** add a `CANCELLED` failure code.
+- Exhaustion: `PROVIDER_RETRY_EXHAUSTED` with `cause_code` set to the last concrete provider code.
+
+#### Phase 9 out of scope *(added by Grok, 2026-08-24)*
+
+- Re-calling the provider because JSON/schema/business failed → Phase 10.
+- POST `/v1/generations` → Phase 11.
+- OpenAI SDK / HTTPX → Phase 6.
+- HTTP-date `Retry-After` (integer seconds only in V1).
+- Moving sleep into `domain/policies.py`.
+
+#### Phase 9 contracts *(added by Grok, 2026-08-24)*
+
+1. Max **2 provider retries per transient streak** (3 inner calls) unless remaining total call budget is smaller (cap 5 for a full request).
+2. Same `ProviderRequest` on every inner retry (same messages, same provider schema).
+3. Orchestrator metadata `provider_calls` / `provider_retries` equal **inner** counts; `logical_attempts` stays 1.
+4. Auth error whose message contains `"timeout"` is **not** retried.
 
 ### Phase 10 — Validation Repair
 
