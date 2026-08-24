@@ -6,7 +6,10 @@ import pytest
 
 from structured_output_gateway.domain.failures import FailureCode
 from structured_output_gateway.domain.policies import RetryBudget
-from structured_output_gateway.infrastructure.providers.resilience import ResilientLLMProvider
+from structured_output_gateway.infrastructure.providers.resilience import (
+    RequestCancelled,
+    ResilientLLMProvider,
+)
 from structured_output_gateway.ports.provider import (
     LLMProvider,
     ProviderError,
@@ -55,6 +58,24 @@ class _OversleepingFakeSleeper(_FakeSleeper):
     def sleep(self, seconds: float) -> None:
         self.delays.append(seconds)
         self._clock.advance(seconds + 1.0)
+
+
+class _FakeCancellation:
+    def __init__(self, cancelled: bool = False) -> None:
+        self.cancelled = cancelled
+
+    def __call__(self) -> bool:
+        return self.cancelled
+
+
+class _CancellingFakeSleeper(_FakeSleeper):
+    def __init__(self, clock: _FakeClock, cancellation: _FakeCancellation) -> None:
+        super().__init__(clock)
+        self._cancellation = cancellation
+
+    def sleep(self, seconds: float) -> None:
+        self.delays.append(seconds)
+        self._cancellation.cancelled = True
 
 
 class _ScriptedRandom(RandomSource):
@@ -448,3 +469,64 @@ def test_resilient_provider_stops_when_retry_after_lands_on_or_after_deadline(
     assert len(provider.calls) == 1
     assert sleeper.delays == []
     assert random.bounds == []
+
+
+@pytest.mark.parametrize("deadline", [T0 + timedelta(seconds=60), T0])
+def test_resilient_provider_cancelled_before_first_call_does_no_work(
+    deadline: datetime,
+) -> None:
+    provider = _CountingProvider(_success())
+    clock = _FakeClock()
+    sleeper = _FakeSleeper(clock)
+    random = _ScriptedRandom([])
+    cancellation = _FakeCancellation(cancelled=True)
+    budget = RetryBudget(deadline=deadline)
+
+    with pytest.raises(RequestCancelled):
+        ResilientLLMProvider(provider, clock=clock, sleeper=sleeper, random=random).generate(
+            _request(), budget, cancellation
+        )
+
+    assert provider.calls == []
+    assert sleeper.delays == []
+    assert random.bounds == []
+
+
+def test_resilient_provider_cancelled_after_transient_call_does_not_sleep() -> None:
+    cancellation = _FakeCancellation()
+
+    class _CancellingProvider(_CountingProvider):
+        def generate(self, request: ProviderRequest) -> ProviderSuccess | ProviderError:
+            result = super().generate(request)
+            cancellation.cancelled = True
+            return result
+
+    provider = _CancellingProvider(ProviderError(ProviderErrorKind.timeout), _success())
+    clock = _FakeClock(T0 + timedelta(seconds=59.75))
+    sleeper = _FakeSleeper(clock)
+    random = _ScriptedRandom(["maximum"])
+
+    with pytest.raises(RequestCancelled):
+        ResilientLLMProvider(provider, clock=clock, sleeper=sleeper, random=random).generate(
+            _request(), _budget(), cancellation
+        )
+
+    assert len(provider.calls) == 1
+    assert sleeper.delays == []
+
+
+def test_resilient_provider_cancelled_during_sleep_does_not_call_again() -> None:
+    cancellation = _FakeCancellation()
+    provider = _CountingProvider(ProviderError(ProviderErrorKind.timeout), _success())
+    clock = _FakeClock()
+    sleeper = _CancellingFakeSleeper(clock, cancellation)
+    random = _ScriptedRandom(["maximum"])
+
+    with pytest.raises(RequestCancelled):
+        ResilientLLMProvider(provider, clock=clock, sleeper=sleeper, random=random).generate(
+            _request(), _budget(), cancellation
+        )
+
+    assert len(provider.calls) == 1
+    assert sleeper.delays == [0.25]
+    assert random.bounds == [(0.0, 0.25)]

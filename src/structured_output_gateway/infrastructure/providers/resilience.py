@@ -23,6 +23,10 @@ CAP_DELAY_SECONDS = 8.0
 MAX_PROVIDER_RETRIES_PER_STREAK = 2
 
 
+class RequestCancelled(Exception):
+    """Stop internal request work without creating a public failure."""
+
+
 class ResilientLLMProvider:
     """Execute normalized provider calls with bounded provider retries."""
 
@@ -50,6 +54,8 @@ class ResilientLLMProvider:
         provider_retries = 0
         last_error: ProviderError | None = None
         while True:
+            if cancelled is not None and cancelled():
+                raise RequestCancelled("request cancelled")
             if self._clock.now() >= current_budget.deadline:
                 return ResilientOutcome(
                     result=last_error
@@ -106,6 +112,8 @@ class ResilientLLMProvider:
                     terminal_failure=terminal_failure,
                 )
 
+            if cancelled is not None and cancelled():
+                raise RequestCancelled("request cancelled")
             sleep_time = self._clock.now()
             maximum_delay = min(CAP_DELAY_SECONDS, BASE_DELAY_SECONDS * (2**provider_retries))
             retry_after = result.retry_after_seconds
