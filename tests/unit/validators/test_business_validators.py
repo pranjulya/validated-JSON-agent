@@ -80,10 +80,13 @@ def test_make_issue_rejects_unknown_code_at_runtime() -> None:
         make_issue(code="NOT_ALLOWLISTED", path="field", message="invalid")  # type: ignore[arg-type]
 
 
-def test_validation_issue_rejects_unknown_code_at_runtime() -> None:
-    with pytest.raises(ValueError, match="allowlist"):
-        ValidationIssue(  # type: ignore[arg-type]
-            code="NOT_ALLOWLISTED", path="field", message="invalid", repairable=True
+def test_validation_issue_rejects_forbidden_source_grounding_codes() -> None:
+    with pytest.raises(ValueError, match="not allowed"):
+        ValidationIssue(
+            code="CUSTOMER_FIELD_NOT_PRESENT_IN_SOURCE",
+            path="field",
+            message="invalid",
+            repairable=True,
         )
 
 

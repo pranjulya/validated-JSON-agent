@@ -1,7 +1,7 @@
 # Phase 7 — Parse and Validation Pipeline: Implementation Plan
 
 > **Document role:** Executable Phase 7 plan. Product contracts still live in `Implementation.md`. If this file and `Implementation.md` conflict, stop and surface it — do not silently pick a side.  
-> **Status:** Ready to implement (Grok, 2026-08-24).  
+> **Status:** Implemented (Grok, 2026-08-24).  
 > **Source of truth:** `Implementation.md` §22 Phase 7, §8.4 `ResponseParser` / `SchemaValidator` / `BusinessValidator`, §8.7 strict parse + canonical dump, §10.3 validation chain, FR-007–009, ADR-010, A-01, §11 issue codes, §18.1 parser tests, §20, §25.  
 > **Depends on:** Phase 1 `CanonicalModel.canonical_json`; Phase 2 business validators; Phase 3 `SchemaDefinition`; Phase 4 `ProviderSuccess`, `ParseFailed`, `SchemaInvalid`, `BusinessInvalid`, `FailureClassifier`. **Does not require Phase 5 prompts or Phase 6 SDK.** Tests use `ProviderSuccess` fakes.  
 > **Authorship:** Grok. Locked decisions in §3 keep this phase at **one parse → Pydantic → business → canonical** function. No orchestrator loop, no HTTP generate, no provider calls.
@@ -272,13 +272,13 @@ Commit after each green task.
 
 | Question | Answer |
 |---|---|
-| Why parse if the vendor already returned structured JSON? | |
-| Why JSON-round-trip `payload` instead of `model_validate(payload)`? | |
-| Why is a code fence a parse failure, not “helpful extraction”? | |
-| Why are schema issue codes Pydantic `type` strings, not new §11 codes? | |
-| Why canonical from the model, not `json.dumps(provider_dict)`? | |
-| Simpler alternative rejected (one `model_validate_json(text)` call)? | |
-| Future metric? (`structured_generation_validation_failures_total{layer=...}`) — **do not add this phase** | |
+| Why parse if the vendor already returned structured JSON? | Provider structured output is a generation constraint, not trust. The parser still demands exactly one JSON object. |
+| Why JSON-round-trip `payload` instead of `model_validate(payload)`? | SDK objects can carry non-JSON types. Round-trip through `json` makes the application boundary JSON-only. |
+| Why is a code fence a parse failure, not “helpful extraction”? | ADR-010: no heuristic extraction. If we strip fences, we silently accept non-JSON envelopes. |
+| Why are schema issue codes Pydantic `type` strings, not new §11 codes? | §11 is the business allowlist. Schema failures already have `FailureCode.SCHEMA_VALIDATION_ERROR`; field codes stay Pydantic’s `type`. |
+| Why canonical from the model, not `json.dumps(provider_dict)`? | Money scale, key order, and nulls must come from the trusted instance (§8.7). |
+| Simpler alternative rejected (one `model_validate_json(text)` call)? | That collapses parse vs schema vs business, so repair prompts cannot be reason-aware. |
+| Future metric? (`structured_generation_validation_failures_total{layer=...}`) — **do not add this phase** | Count parse/schema/business failures in Phase 14 without content labels. |
 
 ---
 
