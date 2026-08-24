@@ -1999,6 +1999,48 @@ Keep `ValidationIssue` in domain. Do not put it under `api/` or reuse FastAPI/`R
 **Learn:** explain decisions and limitations clearly.  
 **Verify:** a new developer can run, test, and explain the system from documentation.
 
+<!-- Added by Grok (2026-08-24): Phase 18 was three lines. Executable plan: Implementation/Phase 18 implementation.md. Original V1 sequence **ends here**. -->
+
+**Grok review (2026-08-24).** The README is still Phase 0 text. This phase rewrites the front door to match what actually shipped, writes ADRs only as `accepted` when code matches, and keeps `Learning/` from becoming a paste of this file.
+
+#### Phase 18 in scope *(added by Grok, 2026-08-24)*
+
+- Current README (setup, auth, three schemas, generate example, tests, V1 limitations: A-01, A-02, A-06).
+- `docs/api/examples.md`, `docs/decisions/` for **shipped** ADR-001–016, operations index, timed `docs/demo/script.md` that does **not** require a live OpenAI key by default.
+- `Learning/` per §20–§21 in the learner’s words.
+
+#### Phase 18 out of scope *(added by Grok, 2026-08-24)*
+
+- New routes, providers, Redis, goldens, Docker (those have their own phases).
+- Marking ADRs `accepted` for unbuilt work.
+- Implementing features so a demo screenshot looks complete.
+
+#### Phase 18 contracts *(added by Grok, 2026-08-24)*
+
+1. Docs must match the tree: if `/health/ready` is still 404, do not document it as shipped.
+2. Examples use synthetic PII only.
+3. No new runtime dependencies.
+
+### Phase 19 — V1 Definition of Done Sign-off *(added by Grok, 2026-08-24)*
+
+**Not in the original §22 list.** Close-out only. Executable plan: `Implementation/Phase 19 implementation.md`.
+
+**Build:** `docs/v1-definition-of-done.md` mapping every §23 / §2.3 bullet to `met` / `partial` / `gap` with pytest/doc evidence.  
+**Learn:** generate-returns-JSON is not Done (§23 Explicitly Not Done).  
+**Verify:** gaps name the owning phase; this PR does not implement those gaps.
+
+Do not change retry limits, schemas, or privacy to tick a box.
+
+### Phase 20 — Post-V1 Backlog and Handoff *(added by Grok, 2026-08-24)*
+
+**Not in the original §22 list.** Documentation of non-work. Executable plan: `Implementation/Phase 20 implementation.md`.
+
+**Build:** `docs/v2-backlog.md` (every §2.2 non-goal + deferred ops) and `docs/handoff.md`.  
+**Learn:** a backlog row is not permission to build.  
+**Verify:** the PR contains **no** `src/` product code; AGENTS.md does not say “next: Redis.”
+
+There is **no Phase 21** in V1. Further work needs a new approved section in this file.
+
 ---
 
 ## 23. Definition of Done
