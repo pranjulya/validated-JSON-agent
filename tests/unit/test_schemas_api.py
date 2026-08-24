@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pathlib
 
+import pytest
 from fastapi.testclient import TestClient
 
 from structured_output_gateway.config import Settings
@@ -106,6 +107,16 @@ def test_detail_unknown_404() -> None:
 def test_detail_wrong_version_404() -> None:
     client = _client()
     response = client.get("/v1/schemas/customer_profile/versions/9", headers=_auth("k"))
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "SCHEMA_NOT_FOUND"
+
+
+@pytest.mark.parametrize("version", ["01", "0", "1.0", "v1"])
+def test_detail_malformed_version_404(version: str) -> None:
+    client = _client()
+
+    response = client.get(f"/v1/schemas/customer_profile/versions/{version}", headers=_auth("k"))
+
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "SCHEMA_NOT_FOUND"
 

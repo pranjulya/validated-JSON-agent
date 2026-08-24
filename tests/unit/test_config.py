@@ -30,3 +30,14 @@ def test_get_settings_reads_environment(monkeypatch: pytest.MonkeyPatch) -> None
     assert settings.environment == "production"
     assert settings.request_deadline_seconds == 90
     clear_settings_cache()
+
+
+def test_gateway_api_keys_environment_populates_allowlist(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("API_KEYS", raising=False)
+    monkeypatch.setenv("GATEWAY_API_KEYS", " a, b,,")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.api_keys == ("a", "b")

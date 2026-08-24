@@ -3,7 +3,12 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-from structured_output_gateway.domain.registry import SchemaKey, SchemaRegistry
+from structured_output_gateway.domain.registry import (
+    RegistryBuildError,
+    SchemaKey,
+    SchemaNotFound,
+    SchemaRegistry,
+)
 
 
 def list_callable_schemas(registry: SchemaRegistry) -> list[dict[str, Any]]:
@@ -21,7 +26,11 @@ def list_callable_schemas(registry: SchemaRegistry) -> list[dict[str, Any]]:
 
 
 def get_schema_version(registry: SchemaRegistry, name: str, version: str) -> dict[str, Any]:
-    key = SchemaKey(name=name, version=version)
+    try:
+        key = SchemaKey(name=name, version=version)
+    except RegistryBuildError as exc:
+        msg = f"schema {name}:{version} not found"
+        raise SchemaNotFound(msg) from exc
     definition = registry.resolve(key)
     return {
         "name": definition.key.name,

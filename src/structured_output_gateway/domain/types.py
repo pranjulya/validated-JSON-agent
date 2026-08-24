@@ -11,6 +11,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, PlainSerializer, Wi
 _MONEY_PATTERN = r"^(0|[1-9]\d*)(\.\d{1,2})?$"
 _QUANTITY_PATTERN = r"^(0|[1-9]\d*)(\.\d{1,3})?$"
 _EMAIL_MAX_LENGTH = 320
+_TWO_PLACES = Decimal("0.01")
 _EMAIL_FALLBACK_RE = re.compile(
     r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$"
 )
@@ -94,8 +95,12 @@ def _validate_decimal_string_3dp_positive(value: Any) -> Decimal:
     return dec
 
 
+def quantize_money(value: Decimal) -> Decimal:
+    return value.quantize(_TWO_PLACES, rounding=ROUND_HALF_UP)
+
+
 def _serialize_money(value: Decimal) -> str:
-    return format(value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), "f")
+    return format(quantize_money(value), "f")
 
 
 def _serialize_quantity(value: Decimal) -> str:
