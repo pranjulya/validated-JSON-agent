@@ -36,7 +36,7 @@ def test_empty_api_keys_fails_startup() -> None:
         create_app(Settings(api_keys=(), environment="test", _env_file=None))
 
 
-def test_asgi_import_fails_when_api_key_allowlist_is_empty() -> None:
+def test_asgi_import_fails_when_api_key_allowlist_is_empty(tmp_path: Path) -> None:
     env = os.environ.copy()
     env.pop("API_KEYS", None)
     env.pop("GATEWAY_API_KEYS", None)
@@ -47,7 +47,7 @@ def test_asgi_import_fails_when_api_key_allowlist_is_empty() -> None:
         [sys.executable, "-c", "import structured_output_gateway.main"],
         check=False,
         capture_output=True,
-        cwd=repo_root,
+        cwd=tmp_path,
         env=env,
         text=True,
     )

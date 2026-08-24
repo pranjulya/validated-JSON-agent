@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import islice
 from typing import Final, Literal, Protocol, TypeVar
 
 from structured_output_gateway.domain.types import CanonicalModel
@@ -74,7 +75,7 @@ def make_issue(
 
 
 def cap_issues(issues: Iterable[ValidationIssue]) -> tuple[ValidationIssue, ...]:
-    return tuple(issues)[:MAX_BUSINESS_ISSUES]
+    return tuple(islice(issues, MAX_BUSINESS_ISSUES))
 
 
 TContract = TypeVar("TContract", bound=CanonicalModel, contravariant=True)

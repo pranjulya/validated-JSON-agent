@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -120,6 +121,21 @@ def test_cap_issues_keeps_first_twenty_in_order() -> None:
     assert len(capped) == MAX_ISSUES_PER_VALIDATION
     assert capped[0].path == "line_items.0"
     assert capped[-1].path == "line_items.19"
+
+
+def test_cap_issues_does_not_consume_item_twenty_one() -> None:
+    def overproducing_issues() -> Iterator[ValidationIssue]:
+        for index in range(MAX_ISSUES_PER_VALIDATION):
+            yield make_issue(
+                code=INVOICE_LINE_TOTAL_MISMATCH,
+                path=f"line_items.{index}",
+                message="invalid",
+            )
+        raise AssertionError("cap consumed beyond the first twenty issues")
+
+    capped = cap_issues(overproducing_issues())
+
+    assert len(capped) == MAX_ISSUES_PER_VALIDATION
 
 
 def test_forbidden_codes_constant() -> None:

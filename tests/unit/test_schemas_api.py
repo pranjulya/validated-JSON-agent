@@ -118,7 +118,11 @@ def test_detail_malformed_version_404(version: str) -> None:
     response = client.get(f"/v1/schemas/customer_profile/versions/{version}", headers=_auth("k"))
 
     assert response.status_code == 404
-    assert response.json()["error"]["code"] == "SCHEMA_NOT_FOUND"
+    error = response.json()["error"]
+    assert error["code"] == "SCHEMA_NOT_FOUND"
+    assert error["message"] == "Schema not found."
+    assert error["retryable"] is False
+    assert error["request_id"] == response.headers["X-Request-ID"]
 
 
 def test_detail_disabled_409() -> None:
