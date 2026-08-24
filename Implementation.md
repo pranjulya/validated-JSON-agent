@@ -1824,17 +1824,90 @@ Keep `ValidationIssue` in domain. Do not put it under `api/` or reuse FastAPI/`R
 **Learn:** audit modeling, migrations, privacy-aware persistence.  
 **Verify:** migration and integration tests run against PostgreSQL; persist-after-success failure does not return the payload.
 
+<!-- Added by Grok (2026-08-24): Phase 12 was three lines. Executable plan: Implementation/Phase 12 implementation.md. Metadata-only; no idempotency table. -->
+
+**Grok review (2026-08-24).** The original Phase 12 goal is correct, but the Phase 4 port is thinner than §15, HMAC key material was unspecified, and `/health/ready` was deferred to Phase 16 in the Phase 11 plan. This expansion locks additive port fields, a dedicated input HMAC key, Alembic-only DDL, and `ping()` without stealing the ready route.
+
+#### Phase 12 in scope *(added by Grok, 2026-08-24)*
+
+- Alembic + SQLAlchemy 2 + psycopg: `generation_requests`, `generation_attempts`, `validation_failures`.
+- `PostgresGenerationRepository` implementing `GenerationRepository`. Additive metadata fields (`client_id` as key hash, aliases, HMAC `input_fingerprint`, attempt kind/disposition).
+- `GATEWAY_DATABASE_URL`, `GATEWAY_INPUT_HMAC_KEY` (32 bytes, not the idempotency key). Production requires both.
+- Orchestrator fail-closed unchanged: RECEIVED before spend; `complete_success` failures do not return trusted JSON. Persist retries stay in the orchestrator — the adapter does not 3×3 retry.
+- Retention settings + `purge_expired(now)`. No cron. Repository `ping()` for later readiness.
+
+#### Phase 12 out of scope *(added by Grok, 2026-08-24)*
+
+- `idempotency_records` / AES-GCM → Phase 13.
+- Prometheus / OTel → Phase 14.
+- `GET /health/ready` HTTP → Phase 16 (A-11 still: never probe the LLM).
+- Raw content / diagnostic store (separate ADR).
+
+#### Phase 12 contracts *(added by Grok, 2026-08-24)*
+
+1. Never `create_all` on startup. Domain does not import SQLAlchemy.
+2. No raw input/output/email in any column. Fingerprint is HMAC-SHA-256 hex.
+3. Status transitions `RECEIVED → SUCCEEDED|FAILED|REJECTED` only.
+4. Postgres tests are `@pytest.mark.postgres` and skip without `DATABASE_URL`.
+
 ### Phase 13 — Idempotency
 
 **Build:** scoped key handling, request hash, concurrency coalescing, AES-GCM 24-hour TTL replay with a single env key.  
 **Learn:** exactly-once illusion versus idempotent effects and privacy trade-offs.  
 **Verify:** concurrent duplicates cause one generation; conflicts and expiry behave correctly.
 
+<!-- Added by Grok (2026-08-24): Phase 13 expansion. Executable plan: Implementation/Phase 13 implementation.md. §14.7 names IDEMPOTENCY_CONFLICT; §12 omitted it — ADR-008 required. -->
+
+**Grok review (2026-08-24).** Phase 4 forbade extra taxonomy codes; §14.7 already specified `409 IDEMPOTENCY_CONFLICT`. Implement the public contract and record ADR-008. Do not invent `CANCELLED` or rotation.
+
+#### Phase 13 in scope *(added by Grok, 2026-08-24)*
+
+- `idempotency_records` unique on `(client_id, endpoint, idempotency_key_hash)`.
+- Optional `Idempotency-Key` (`^[A-Za-z0-9._-]{1,128}$`); bad charset → 422. Same key + different canonical body → 409. Same key + same body → replay.
+- Concurrent same hash: one `IN_PROGRESS` owner; waiters poll until terminal or deadline (one generation).
+- AES-256-GCM, 32-byte `IDEMPOTENCY_ENCRYPTION_KEY`, 12-byte nonce, AAD = client + request hash. 24h TTL then delete the **row** so the unique key can be reused; audit rows remain.
+- Persist-fail 503 is what gets encrypted; never replay trusted `data` that was not durably SUCCEEDED.
+
+#### Phase 13 out of scope *(added by Grok, 2026-08-24)*
+
+- Key rotation (A-09). Redis. OTel counters (Phase 14 may add later).
+- Storing plaintext bodies on `generation_requests`.
+
+#### Phase 13 contracts *(added by Grok, 2026-08-24)*
+
+1. Taxonomy becomes 24 codes: add only `IDEMPOTENCY_CONFLICT` (409, never retry, envelope retryable false).
+2. Cross-client same header → two generations. Wrong AAD must not yield another tenant’s JSON.
+3. Missing/short encryption key fails startup when generate is mounted.
+4. Replay is byte-identical, including the original `request_id`.
+
 ### Phase 14 — Observability
 
 **Build:** structured content-free logs, metrics, traces, dashboards/alert definitions.  
 **Learn:** SLIs, cardinality, trace design, redaction.  
 **Verify:** telemetry tests assert required fields and absence of sensitive fixtures.
+
+<!-- Added by Grok (2026-08-24): Phase 14 expansion. Executable plan: Implementation/Phase 14 implementation.md. -->
+
+**Grok review (2026-08-24).** Phase 14 is exporters + definitions, not a Grafana subscription. The `Telemetry` port already swallows failures; auto-instrumentation that captures HTTP bodies would violate FR-018.
+
+#### Phase 14 in scope *(added by Grok, 2026-08-24)*
+
+- JSON stdout logs with §16.1 keys; denylist raw input/output/Authorization/Idempotency-Key/provider bodies.
+- Prometheus names **exactly** §16.2. Labels: schema, version, outcome, failure_code, provider, model, layer, issue_code, retry_domain — never request_id, client_id, or field path.
+- OTel spans for **implemented** §16.3 layers; OTLP optional. Thin HTTP middleware (method/route/status only).
+- `/metrics` outside `/v1`, unauthenticated (Phase 15 may restrict).
+- `docs/operations/alerts.md` and `dashboards.md` (PromQL). Exporter down must not fail requests.
+
+#### Phase 14 out of scope *(added by Grok, 2026-08-24)*
+
+- Hosted Grafana/Tempo. LLM probe on ready. Logging repair prompts or trusted `data`.
+- New failure codes.
+
+#### Phase 14 contracts *(added by Grok, 2026-08-24)*
+
+1. Domain/application call `Telemetry.emit` only; they do not import Prometheus or OTel.
+2. Privacy tests fail if a fixture email/API key appears in caplog, `/metrics`, or span attributes.
+3. `success_total` outcome is `first_attempt` \| `repaired`. Exhausted retries increment `retry_exhausted_total{retry_domain=...}`.
 
 ### Phase 15 — Security Hardening
 
