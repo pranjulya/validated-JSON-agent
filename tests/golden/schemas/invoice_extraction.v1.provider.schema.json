@@ -63,5 +63,6 @@
     "tax",
     "total"
   ],
-  "type": "object"
+  "type": "object",
+  "x-gateway-schema-name": "invoice_extraction_v1"
 }

@@ -18,6 +18,27 @@ def _deep_freeze(value: Any) -> Any:
     return value
 
 
+def _freeze_payload(value: Any) -> Any:
+    """Freeze JSON objects without turning arrays into tuples.
+
+    Tuples stay tuples so the parser can reject them as non-JSON.
+    """
+    if isinstance(value, Mapping):
+        return MappingProxyType({key: _freeze_payload(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return [_freeze_payload(item) for item in value]
+    return value
+
+
+def to_json_data(value: Any) -> Any:
+    """Undo MappingProxyType/tuple freeze into JSON-serializable dict/list."""
+    if isinstance(value, Mapping):
+        return {key: to_json_data(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [to_json_data(item) for item in value]
+    return value
+
+
 class ProviderErrorKind(enum.StrEnum):
     auth = "auth"
     bad_request = "bad_request"
@@ -89,7 +110,7 @@ class ProviderSuccess:
             object.__setattr__(
                 self,
                 "payload",
-                cast(Mapping[str, Any], _deep_freeze(self.payload)),
+                cast(Mapping[str, Any], _freeze_payload(self.payload)),
             )
 
 

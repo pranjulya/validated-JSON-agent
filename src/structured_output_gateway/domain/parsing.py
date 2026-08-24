@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Mapping
 from typing import Any, cast
 
@@ -21,12 +22,27 @@ def _reject_constant(_value: str) -> None:
     raise ParseFailed(reason="non_finite_number")
 
 
-def _jsonable(value: Any) -> Any:
+def _strict_json_value(value: Any) -> Any:
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return value
+    if isinstance(value, float):
+        if math.isnan(value) or math.isinf(value):
+            raise ParseFailed(reason="non_finite_number")
+        return value
+    if isinstance(value, str):
+        return value
     if isinstance(value, Mapping):
-        return {str(key): _jsonable(item) for key, item in value.items()}
-    if isinstance(value, tuple):
-        return [_jsonable(item) for item in value]
-    return value
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise ParseFailed(reason="non_string_key")
+            out[key] = _strict_json_value(item)
+        return out
+    if isinstance(value, list):
+        return [_strict_json_value(item) for item in value]
+    raise ParseFailed(reason="payload_not_json")
 
 
 def _loads_object(text: str) -> dict[str, Any]:
@@ -52,11 +68,17 @@ class ResponseParser:
             if not isinstance(success.payload, Mapping):
                 raise ParseFailed(reason="payload_not_object")
             try:
-                dumped = json.dumps(_jsonable(success.payload), allow_nan=False)
+                dumped = json.dumps(_strict_json_value(success.payload), allow_nan=False)
+            except ParseFailed:
+                raise
             except (TypeError, ValueError):
                 raise ParseFailed(reason="payload_not_json") from None
             return _loads_object(dumped)
         text = success.text
-        if text is None or text.strip() == "":
+        if text is None:
+            raise ParseFailed(reason="empty_output")
+        if not isinstance(text, str):
+            raise ParseFailed(reason="text_not_string")
+        if text.strip() == "":
             raise ParseFailed(reason="empty_output")
         return _loads_object(text)

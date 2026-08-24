@@ -5,9 +5,11 @@ import json
 import pytest
 
 from structured_output_gateway.domain.schema_projection import (
+    GATEWAY_SCHEMA_NAME_KEY,
     OPENAI_STRUCTURED_OUTPUT_STRICT,
     ProjectionError,
     SchemaProjector,
+    provider_schema_name,
 )
 from structured_output_gateway.domain.schemas.customer_profile_v1 import CustomerProfileV1
 from structured_output_gateway.domain.schemas.invoice_extraction_v1 import InvoiceExtractionV1
@@ -40,6 +42,14 @@ def test_provider_differs_from_public_and_is_not_same_object() -> None:
         assert provider != public
         assert provider is not public
         assert json.dumps(public, sort_keys=True) != json.dumps(provider, sort_keys=True)
+
+
+def test_provider_schema_stamps_stable_identifier() -> None:
+    assert provider_schema_name(CustomerProfileV1) == "customer_profile_v1"
+    provider = _provider(CustomerProfileV1)
+    assert provider[GATEWAY_SCHEMA_NAME_KEY] == "customer_profile_v1"
+    assert _provider(InvoiceExtractionV1)[GATEWAY_SCHEMA_NAME_KEY] == "invoice_extraction_v1"
+    assert _provider(SupportTicketV1)[GATEWAY_SCHEMA_NAME_KEY] == "support_ticket_v1"
 
 
 def test_customer_provider_schema_nullable_age_and_drops_format() -> None:

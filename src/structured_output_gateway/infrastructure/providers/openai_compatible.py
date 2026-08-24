@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -15,6 +16,7 @@ from openai import (
     RateLimitError,
 )
 
+from structured_output_gateway.domain.schema_projection import GATEWAY_SCHEMA_NAME_KEY
 from structured_output_gateway.ports.provider import (
     ProviderError,
     ProviderErrorKind,
@@ -22,6 +24,7 @@ from structured_output_gateway.ports.provider import (
     ProviderRequest,
     ProviderSuccess,
     Usage,
+    to_json_data,
 )
 
 _SCHEMA_NAME_RE = re.compile(r"[^A-Za-z0-9_-]")
@@ -170,16 +173,25 @@ class OpenAICompatibleProvider:
         remaining = (request.deadline - datetime.now(UTC)).total_seconds()
         if remaining <= 0:
             return ProviderError(ProviderErrorKind.timeout, detail="deadline_exceeded")
-        schema = dict(request.json_schema)
+        schema_data = to_json_data(request.json_schema)
+        if not isinstance(schema_data, dict):
+            return ProviderError(ProviderErrorKind.bad_request, detail="invalid_json_schema")
+        schema = cast(dict[str, Any], schema_data)
+        raw_name = schema.pop(GATEWAY_SCHEMA_NAME_KEY, None)
+        name = raw_name if isinstance(raw_name, str) and raw_name.strip() else _schema_name(schema)
+        schema.pop("title", None)
+        messages = cast(list[Any], to_json_data(request.messages))
+        json.dumps(schema, allow_nan=False)
+        json.dumps(messages, allow_nan=False)
         kwargs: dict[str, Any] = {
             "model": model,
             "temperature": 0,
             "max_tokens": request.max_output_tokens,
-            "messages": [dict(message) for message in request.messages],
+            "messages": messages,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
-                    "name": _schema_name(schema),
+                    "name": name,
                     "strict": True,
                     "schema": schema,
                 },
