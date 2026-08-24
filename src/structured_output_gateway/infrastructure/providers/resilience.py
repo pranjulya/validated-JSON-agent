@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import math
-from datetime import timedelta
 
 from structured_output_gateway.domain.classifier import FailureClassifier
 from structured_output_gateway.domain.failures import Failure, FailureCode, RetryDomain
@@ -69,7 +68,19 @@ class ResilientLLMProvider:
                 )
             is_retry = provider_calls > 0
             current_budget = current_budget.with_provider_call(is_retry=is_retry)
-            result = self._provider.generate(request)
+            try:
+                result = self._provider.generate(request)
+            except Exception:
+                provider_calls += 1
+                return ResilientOutcome(
+                    result=ProviderError(
+                        ProviderErrorKind.unknown,
+                        detail="unexpected_provider_exception",
+                    ),
+                    provider_calls=provider_calls,
+                    provider_retries=provider_retries + int(is_retry),
+                    terminal_failure=Failure.from_code(FailureCode.INTERNAL_ERROR),
+                )
             provider_calls += 1
             if is_retry:
                 provider_retries += 1
@@ -114,7 +125,14 @@ class ResilientLLMProvider:
 
             if cancelled is not None and cancelled():
                 raise RequestCancelled("request cancelled")
-            sleep_time = self._clock.now()
+            selection_time = self._clock.now()
+            if selection_time >= current_budget.deadline:
+                return ResilientOutcome(
+                    result=result,
+                    provider_calls=provider_calls,
+                    provider_retries=provider_retries,
+                    terminal_failure=Failure.from_code(FailureCode.DEADLINE_EXCEEDED),
+                )
             maximum_delay = min(CAP_DELAY_SECONDS, BASE_DELAY_SECONDS * (2**provider_retries))
             retry_after = result.retry_after_seconds
             delay = (
@@ -122,13 +140,15 @@ class ResilientLLMProvider:
                 if retry_after is not None and math.isfinite(retry_after) and retry_after >= 0
                 else self._random.uniform(0.0, maximum_delay)
             )
-            if sleep_time + timedelta(seconds=delay) >= current_budget.deadline:
+            if cancelled is not None and cancelled():
+                raise RequestCancelled("request cancelled")
+            sleep_time = self._clock.now()
+            remaining_seconds = (current_budget.deadline - sleep_time).total_seconds()
+            if remaining_seconds <= 0 or delay >= remaining_seconds:
                 return ResilientOutcome(
                     result=result,
                     provider_calls=provider_calls,
                     provider_retries=provider_retries,
                     terminal_failure=Failure.from_code(FailureCode.DEADLINE_EXCEEDED),
                 )
-            if cancelled is not None and cancelled():
-                raise RequestCancelled("request cancelled")
             self._sleeper.sleep(delay)

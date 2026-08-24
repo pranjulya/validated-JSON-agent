@@ -100,6 +100,18 @@ class _CancellingRandom(RandomSource):
         return maximum
 
 
+class _AdvancingRandom(RandomSource):
+    def __init__(self, clock: _FakeClock, seconds: float) -> None:
+        self._clock = clock
+        self._seconds = seconds
+        self.bounds: list[tuple[float, float]] = []
+
+    def uniform(self, minimum: float, maximum: float) -> float:
+        self.bounds.append((minimum, maximum))
+        self._clock.advance(self._seconds)
+        return minimum
+
+
 def _request() -> ProviderRequest:
     return ProviderRequest(
         messages=({"role": "user", "content": "input"},),
@@ -173,6 +185,31 @@ def test_resilient_provider_stops_after_one_non_retryable_failure(
     assert outcome.terminal_failure is not None
     assert outcome.terminal_failure.code is code
     assert len(provider.calls) == 1
+    assert sleeper.delays == []
+
+
+def test_resilient_provider_normalizes_unexpected_inner_exception() -> None:
+    class _ExplodingProvider(LLMProvider):
+        def generate(self, request: ProviderRequest) -> ProviderSuccess | ProviderError:
+            raise RuntimeError("provider defect")
+
+    clock = _FakeClock()
+    sleeper = _FakeSleeper(clock)
+
+    outcome = ResilientLLMProvider(
+        _ExplodingProvider(),
+        clock=clock,
+        sleeper=sleeper,
+        random=_ScriptedRandom([]),
+    ).generate(_request(), _budget())
+
+    assert isinstance(outcome.result, ProviderError)
+    assert outcome.result.kind is ProviderErrorKind.unknown
+    assert outcome.result.detail == "unexpected_provider_exception"
+    assert outcome.provider_calls == 1
+    assert outcome.provider_retries == 0
+    assert outcome.terminal_failure is not None
+    assert outcome.terminal_failure.code is FailureCode.INTERNAL_ERROR
     assert sleeper.delays == []
 
 
@@ -379,6 +416,28 @@ def test_resilient_provider_skips_jitter_that_lands_on_or_after_deadline(
     assert random.bounds == [(0.0, 0.25)]
 
 
+def test_resilient_provider_rechecks_deadline_after_delay_selection_before_sleep() -> None:
+    failure = ProviderError(ProviderErrorKind.timeout)
+    provider = _CountingProvider(failure, _success())
+    deadline = T0 + timedelta(seconds=1)
+    clock = _FakeClock()
+    sleeper = _FakeSleeper(clock)
+    random = _AdvancingRandom(clock, seconds=1.0)
+
+    outcome = ResilientLLMProvider(provider, clock=clock, sleeper=sleeper, random=random).generate(
+        _request(), RetryBudget(deadline=deadline)
+    )
+
+    assert outcome.result is failure
+    assert outcome.provider_calls == 1
+    assert outcome.provider_retries == 0
+    assert outcome.terminal_failure is not None
+    assert outcome.terminal_failure.code is FailureCode.DEADLINE_EXCEEDED
+    assert len(provider.calls) == 1
+    assert sleeper.delays == []
+    assert random.bounds == [(0.0, 0.25)]
+
+
 def test_resilient_provider_rechecks_deadline_before_call_after_sleep() -> None:
     failure = ProviderError(ProviderErrorKind.rate_limit, retry_after_seconds=59.0)
     provider = _CountingProvider(failure, _success())
@@ -454,7 +513,7 @@ def test_resilient_provider_uses_jitter_for_invalid_retry_after(
     assert random.bounds == [(0.0, 0.25)]
 
 
-@pytest.mark.parametrize("retry_after_seconds", [60.0, 100.0, 120.0])
+@pytest.mark.parametrize("retry_after_seconds", [60.0, 100.0, 120.0, 1e308])
 def test_resilient_provider_stops_when_retry_after_lands_on_or_after_deadline(
     retry_after_seconds: float,
 ) -> None:
