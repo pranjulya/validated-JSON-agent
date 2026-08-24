@@ -89,6 +89,17 @@ class _ScriptedRandom(RandomSource):
         return minimum if choice == "minimum" else maximum
 
 
+class _CancellingRandom(RandomSource):
+    def __init__(self, cancellation: _FakeCancellation) -> None:
+        self._cancellation = cancellation
+        self.bounds: list[tuple[float, float]] = []
+
+    def uniform(self, minimum: float, maximum: float) -> float:
+        self.bounds.append((minimum, maximum))
+        self._cancellation.cancelled = True
+        return maximum
+
+
 def _request() -> ProviderRequest:
     return ProviderRequest(
         messages=({"role": "user", "content": "input"},),
@@ -513,6 +524,23 @@ def test_resilient_provider_cancelled_after_transient_call_does_not_sleep() -> N
 
     assert len(provider.calls) == 1
     assert sleeper.delays == []
+
+
+def test_resilient_provider_cancelled_during_jitter_does_not_sleep() -> None:
+    cancellation = _FakeCancellation()
+    provider = _CountingProvider(ProviderError(ProviderErrorKind.timeout), _success())
+    clock = _FakeClock()
+    sleeper = _FakeSleeper(clock)
+    random = _CancellingRandom(cancellation)
+
+    with pytest.raises(RequestCancelled):
+        ResilientLLMProvider(provider, clock=clock, sleeper=sleeper, random=random).generate(
+            _request(), _budget(), cancellation
+        )
+
+    assert len(provider.calls) == 1
+    assert sleeper.delays == []
+    assert random.bounds == [(0.0, 0.25)]
 
 
 def test_resilient_provider_cancelled_during_sleep_does_not_call_again() -> None:

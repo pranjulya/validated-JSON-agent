@@ -129,4 +129,6 @@ class ResilientLLMProvider:
                     provider_retries=provider_retries,
                     terminal_failure=Failure.from_code(FailureCode.DEADLINE_EXCEEDED),
                 )
+            if cancelled is not None and cancelled():
+                raise RequestCancelled("request cancelled")
             self._sleeper.sleep(delay)
