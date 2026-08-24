@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import cast
 
 from structured_output_gateway.application.commands import GenerationCommand
 from structured_output_gateway.application.pipeline import run_pipeline
@@ -16,9 +15,11 @@ from structured_output_gateway.ports.provider import (
     LLMProvider,
     ProviderError,
     ProviderRequest,
+    ResilientOutcome,
+    ResilientProvider,
     Usage,
 )
-from structured_output_gateway.ports.time import Clock, IdFactory
+from structured_output_gateway.ports.time import CancellationToken, Clock, IdFactory
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +32,13 @@ class GenerationResult:
     attempts: int
     provider_calls: int
     usage: Usage | None
+    provider_retries: int = 0
+    validation_retries: int = 0
+    repaired: bool = False
+
+    @property
+    def logical_attempts(self) -> int:
+        return self.attempts
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,9 +50,41 @@ class GenerationFailure:
     attempts: int
     provider_calls: int
     usage: Usage | None
+    provider_retries: int = 0
+    validation_retries: int = 0
+    repaired: bool = False
+
+    @property
+    def logical_attempts(self) -> int:
+        return self.attempts
 
 
 type GenerationOutcome = GenerationResult | GenerationFailure
+
+
+class _PassthroughResilientProvider:
+    """Keep Phase 8 provider fakes compatible without adding retry behavior."""
+
+    def __init__(self, provider: LLMProvider) -> None:
+        self._provider = provider
+
+    def generate(
+        self,
+        request: ProviderRequest,
+        budget: RetryBudget,
+        cancelled: CancellationToken | None = None,
+    ) -> ResilientOutcome:
+        del budget, cancelled
+        result = self._provider.generate(request)
+        terminal_failure = (
+            FailureClassifier.classify(result) if isinstance(result, ProviderError) else None
+        )
+        return ResilientOutcome(
+            result=result,
+            provider_calls=1,
+            provider_retries=0,
+            terminal_failure=terminal_failure,
+        )
 
 
 class StructuredGenerationService:
@@ -52,14 +92,22 @@ class StructuredGenerationService:
         self,
         *,
         registry: SchemaRegistry,
-        provider: LLMProvider,
+        provider: LLMProvider | None = None,
+        resilient_provider: ResilientProvider | None = None,
         clock: Clock,
         id_factory: IdFactory,
         max_output_tokens: int = 4000,
         deadline_seconds: int = 60,
     ) -> None:
+        if (provider is None) == (resilient_provider is None):
+            raise ValueError("provide exactly one provider")
+        if provider is not None:
+            resolved_provider: ResilientProvider = _PassthroughResilientProvider(provider)
+        else:
+            assert resilient_provider is not None
+            resolved_provider = resilient_provider
         self._registry = registry
-        self._provider = provider
+        self._provider = resolved_provider
         self._clock = clock
         self._id_factory = id_factory
         self._max_output_tokens = max_output_tokens
@@ -95,7 +143,7 @@ class StructuredGenerationService:
             )
 
         deadline = self._clock.now() + timedelta(seconds=self._deadline_seconds)
-        _budget = RetryBudget(deadline=deadline)
+        budget = RetryBudget(deadline=deadline)
 
         prompt = PromptBuilder.initial(definition, command.input)
         provider_request = ProviderRequest(
@@ -110,17 +158,19 @@ class StructuredGenerationService:
             schema_name=f"{definition.key.name}_v{definition.key.version}",
         )
 
-        outcome = self._provider.generate(provider_request)
+        resilient_outcome = self._provider.generate(provider_request, budget)
+        outcome = resilient_outcome.result
         if isinstance(outcome, ProviderError):
-            failure = FailureClassifier.classify(outcome)
+            failure = resilient_outcome.terminal_failure or FailureClassifier.classify(outcome)
             return GenerationFailure(
                 request_id=request_id,
                 schema_name=command.schema_name,
                 schema_version=command.schema_version,
                 failure=failure,
                 attempts=1,
-                provider_calls=1,
+                provider_calls=resilient_outcome.provider_calls,
                 usage=None,
+                provider_retries=resilient_outcome.provider_retries,
             )
 
         try:
@@ -133,8 +183,9 @@ class StructuredGenerationService:
                 schema_version=command.schema_version,
                 failure=failure,
                 attempts=1,
-                provider_calls=1,
-                usage=cast(ProviderError, None) and None or outcome.usage,
+                provider_calls=resilient_outcome.provider_calls,
+                usage=outcome.usage,
+                provider_retries=resilient_outcome.provider_retries,
             )
 
         return GenerationResult(
@@ -144,6 +195,7 @@ class StructuredGenerationService:
             model=result.model,
             canonical_json=result.canonical_json,
             attempts=1,
-            provider_calls=1,
+            provider_calls=resilient_outcome.provider_calls,
             usage=outcome.usage,
+            provider_retries=resilient_outcome.provider_retries,
         )

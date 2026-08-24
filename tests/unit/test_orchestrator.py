@@ -4,6 +4,8 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from structured_output_gateway.application.commands import GenerationCommand
 from structured_output_gateway.application.structured_generation import (
     GenerationFailure,
@@ -11,6 +13,7 @@ from structured_output_gateway.application.structured_generation import (
     StructuredGenerationService,
 )
 from structured_output_gateway.domain.failures import FailureCode
+from structured_output_gateway.domain.policies import RetryBudget
 from structured_output_gateway.domain.registry import Lifecycle, RegistryBuilder
 from structured_output_gateway.domain.schemas.customer_profile_v1 import CustomerProfileV1
 from structured_output_gateway.domain.schemas.invoice_extraction_v1 import InvoiceExtractionV1
@@ -19,15 +22,18 @@ from structured_output_gateway.domain.types import CanonicalModel
 from structured_output_gateway.domain.validators.customer_profile_v1 import (
     CustomerProfileV1Validator,
 )
+from structured_output_gateway.infrastructure.providers.resilience import ResilientLLMProvider
 from structured_output_gateway.ports.provider import (
     LLMProvider,
     ProviderError,
     ProviderErrorKind,
     ProviderRequest,
     ProviderSuccess,
+    ResilientOutcome,
+    ResilientProvider,
     Usage,
 )
-from structured_output_gateway.ports.time import Clock, IdFactory
+from structured_output_gateway.ports.time import CancellationToken, Clock, IdFactory
 
 FIXTURES = Path("tests/fixtures/examples")
 
@@ -50,14 +56,40 @@ class _FakeIds(IdFactory):
 
 
 class _CountingProvider(LLMProvider):
-    def __init__(self, next_outcome: ProviderSuccess | ProviderError | None) -> None:
+    def __init__(self, *outcomes: ProviderSuccess | ProviderError) -> None:
         self.calls: list[ProviderRequest] = []
-        self.next_outcome = next_outcome
+        self.outcomes = list(outcomes)
 
-    def generate(self, request: ProviderRequest):
+    def generate(self, request: ProviderRequest) -> ProviderSuccess | ProviderError:
         self.calls.append(request)
-        assert self.next_outcome is not None
-        return self.next_outcome
+        return self.outcomes.pop(0)
+
+
+class _CapturingResilientProvider(ResilientProvider):
+    def __init__(self, outcome: ResilientOutcome) -> None:
+        self.outcome = outcome
+        self.calls: list[tuple[ProviderRequest, RetryBudget]] = []
+
+    def generate(
+        self,
+        request: ProviderRequest,
+        budget: RetryBudget,
+        cancelled: CancellationToken | None = None,
+    ) -> ResilientOutcome:
+        del cancelled
+        self.calls.append((request, budget))
+        return self.outcome
+
+
+class _NoSleep:
+    def sleep(self, seconds: float) -> None:
+        assert seconds == 0.0
+
+
+class _MinimumRandom:
+    def uniform(self, minimum: float, maximum: float) -> float:
+        del maximum
+        return minimum
 
 
 def _success(payload: dict | None, *, text: str | None = None) -> ProviderSuccess:
@@ -84,8 +116,25 @@ def _service_for(provider: LLMProvider, registry=None) -> StructuredGenerationSe
     )
 
 
+def _service_for_resilient(
+    provider: ResilientProvider, registry=None
+) -> StructuredGenerationService:
+    if registry is None:
+        from structured_output_gateway.domain.registry import build_default_registry
+
+        registry = build_default_registry()
+    return StructuredGenerationService(
+        registry=registry,
+        resilient_provider=provider,
+        clock=_FakeClock(),
+        id_factory=_FakeIds(),
+    )
+
+
 def _command(schema_name: str, schema_version: str, input_text: str) -> GenerationCommand:
-    return GenerationCommand(schema_name=schema_name, schema_version=schema_version, input=input_text)
+    return GenerationCommand(
+        schema_name=schema_name, schema_version=schema_version, input=input_text
+    )
 
 
 def test_happy_path_customer_profile() -> None:
@@ -101,7 +150,11 @@ def test_happy_path_customer_profile() -> None:
     assert isinstance(result.model, CanonicalModel)
     assert json.loads(result.canonical_json) == payload
     assert result.attempts == 1
+    assert result.logical_attempts == 1
     assert result.provider_calls == 1
+    assert result.provider_retries == 0
+    assert result.validation_retries == 0
+    assert result.repaired is False
     assert result.usage is not None
     assert len(provider.calls) == 1
 
@@ -115,6 +168,8 @@ def test_happy_path_invoice_extraction() -> None:
     assert isinstance(result.model, InvoiceExtractionV1)
     assert json.loads(result.canonical_json) == payload
     assert result.attempts == 1 and result.provider_calls == 1
+    assert result.provider_retries == result.validation_retries == 0
+    assert result.repaired is False
 
 
 def test_happy_path_support_ticket() -> None:
@@ -125,6 +180,10 @@ def test_happy_path_support_ticket() -> None:
     assert isinstance(result, GenerationResult)
     assert isinstance(result.model, SupportTicketV1)
     assert json.loads(result.canonical_json) == payload
+    assert result.attempts == result.logical_attempts == 1
+    assert result.provider_calls == 1
+    assert result.provider_retries == result.validation_retries == 0
+    assert result.repaired is False
 
 
 def test_unknown_schema_early_failure_zero_calls() -> None:
@@ -176,6 +235,9 @@ def test_provider_error_is_classified() -> None:
     assert isinstance(outcome, GenerationFailure)
     assert outcome.failure.code is FailureCode.PROVIDER_RATE_LIMIT
     assert outcome.attempts == 1 and outcome.provider_calls == 1
+    assert outcome.logical_attempts == 1
+    assert outcome.provider_retries == outcome.validation_retries == 0
+    assert outcome.repaired is False
     assert outcome.usage is None
 
 
@@ -250,3 +312,124 @@ def test_single_call_guarantee_and_budget_allocated() -> None:
     assert len(provider.calls) == 1
     assert provider.calls[0].deadline.tzinfo is not None
     assert provider.calls[0].schema_name == "customer_profile_v1"
+
+
+def test_allocated_retry_budget_is_passed_to_resilient_provider() -> None:
+    payload = _load(FIXTURES / "customer_profile" / "valid-spec.json")
+    success = _success(payload)
+    provider = _CapturingResilientProvider(
+        ResilientOutcome(success, provider_calls=1, provider_retries=0)
+    )
+    service = _service_for_resilient(provider)
+
+    result = service.generate(_command("customer_profile", "1", "hi"))
+
+    assert isinstance(result, GenerationResult)
+    assert len(provider.calls) == 1
+    request, budget = provider.calls[0]
+    assert budget.deadline == request.deadline
+    assert budget.provider_calls_remaining == 5
+    assert budget.provider_retries_remaining == 2
+
+
+def test_timeout_then_success_keeps_one_logical_attempt_and_reports_inner_calls() -> None:
+    payload = _load(FIXTURES / "customer_profile" / "valid-spec.json")
+    inner = _CountingProvider(ProviderError(ProviderErrorKind.timeout), _success(payload))
+    provider = ResilientLLMProvider(
+        inner,
+        clock=_FakeClock(),
+        sleeper=_NoSleep(),
+        random=_MinimumRandom(),
+    )
+    service = _service_for_resilient(provider)
+
+    result = service.generate(_command("customer_profile", "1", "hi"))
+
+    assert isinstance(result, GenerationResult)
+    assert result.attempts == result.logical_attempts == 1
+    assert result.provider_calls == 2
+    assert result.provider_retries == 1
+    assert result.validation_retries == 0
+    assert result.repaired is False
+    assert len(inner.calls) == 2
+
+
+def test_provider_retry_exhaustion_preserves_terminal_failure_and_cause() -> None:
+    inner = _CountingProvider(
+        ProviderError(ProviderErrorKind.timeout),
+        ProviderError(ProviderErrorKind.timeout),
+        ProviderError(ProviderErrorKind.timeout),
+    )
+    provider = ResilientLLMProvider(
+        inner,
+        clock=_FakeClock(),
+        sleeper=_NoSleep(),
+        random=_MinimumRandom(),
+    )
+    service = _service_for_resilient(provider)
+
+    outcome = service.generate(_command("customer_profile", "1", "hi"))
+
+    assert isinstance(outcome, GenerationFailure)
+    assert outcome.failure.code is FailureCode.PROVIDER_RETRY_EXHAUSTED
+    assert outcome.failure.cause_code is FailureCode.PROVIDER_TIMEOUT
+    assert outcome.attempts == outcome.logical_attempts == 1
+    assert outcome.provider_calls == 3
+    assert outcome.provider_retries == 2
+    assert outcome.validation_retries == 0
+    assert outcome.repaired is False
+    assert len(inner.calls) == 3
+
+
+@pytest.mark.parametrize(
+    ("command", "success", "failure_code"),
+    [
+        (
+            _command("customer_profile", "1", "hi"),
+            _success(None, text="not json at all {{{"),
+            FailureCode.JSON_PARSE_ERROR,
+        ),
+        (
+            _command("customer_profile", "1", "hi"),
+            _success({"name": "A", "email": "a@b.co", "age": "35"}),
+            FailureCode.SCHEMA_VALIDATION_ERROR,
+        ),
+        (
+            _command("support_ticket", "1", "ticket text"),
+            _success(
+                {
+                    "title": "Possible breach",
+                    "category": "security",
+                    "priority": "low",
+                    "description": (
+                        "User reports a suspicious login email that might be phishing."
+                    ),
+                }
+            ),
+            FailureCode.BUSINESS_VALIDATION_ERROR,
+        ),
+    ],
+)
+def test_invalid_success_payload_is_not_retried_by_resilience(
+    command: GenerationCommand,
+    success: ProviderSuccess,
+    failure_code: FailureCode,
+) -> None:
+    inner = _CountingProvider(success)
+    provider = ResilientLLMProvider(
+        inner,
+        clock=_FakeClock(),
+        sleeper=_NoSleep(),
+        random=_MinimumRandom(),
+    )
+    service = _service_for_resilient(provider)
+
+    outcome = service.generate(command)
+
+    assert isinstance(outcome, GenerationFailure)
+    assert outcome.failure.code is failure_code
+    assert outcome.provider_calls == 1
+    assert outcome.provider_retries == 0
+    assert outcome.validation_retries == 0
+    assert outcome.repaired is False
+    assert len(inner.calls) == 1
