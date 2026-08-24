@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -15,6 +16,7 @@ from openai import (
     RateLimitError,
 )
 
+from structured_output_gateway.domain.schema_projection import GATEWAY_SCHEMA_NAME_KEY
 from structured_output_gateway.ports.provider import (
     ProviderError,
     ProviderErrorKind,
@@ -173,7 +175,7 @@ class OpenAICompatibleProvider:
             "model": model,
             "temperature": 0,
             "max_tokens": request.max_output_tokens,
-            "messages": [dict(message) for message in request.messages],
+            "messages": messages,
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {

@@ -42,19 +42,68 @@ FORBIDDEN_V1_CODES = frozenset(
     }
 )
 
+# Schema repair codes are intentionally not in the business allowlist; they share
+# the same envelope cap and message bound but have distinct semantics.
+_SCHEMA_BUSINESS_OVERLAP: frozenset[str] = frozenset(
+    {
+        "INVOICE_LINE_TOTAL_MISMATCH",
+        "INVOICE_SUBTOTAL_MISMATCH",
+        "INVOICE_TOTAL_MISMATCH",
+        "SECURITY_TICKET_PRIORITY_TOO_LOW",
+        "SCHEMA_REQUIRED_FIELD_MISSING",
+        "SCHEMA_TYPE_MISMATCH",
+        "SCHEMA_FORMAT_INVALID",
+        "SCHEMA_CONSTRAINT_VIOLATION",
+        "SCHEMA_ADDITIONAL_PROPERTY_FORBIDDEN",
+    }
+)
+
 
 @dataclass(frozen=True, slots=True)
 class ValidationIssue:
-    code: str
+    code: IssueCode
     path: str
     message: str
     repairable: bool
 
     def __post_init__(self) -> None:
-        if not self.code:
-            raise ValueError("issue code must be non-empty")
-        if self.code in FORBIDDEN_V1_CODES:
-            msg = f"issue code {self.code!r} is not allowed"
+        if self.code not in _ALLOWED_ISSUE_CODES:
+            msg = f"issue code {self.code!r} is not in the allowlist"
+            raise ValueError(msg)
+        if len(self.message) > MAX_ISSUE_MESSAGE_LENGTH:
+            msg = f"issue message must be at most {MAX_ISSUE_MESSAGE_LENGTH} characters"
+            raise ValueError(msg)
+
+
+type SchemaIssueCode = Literal[
+    "SCHEMA_REQUIRED_FIELD_MISSING",
+    "SCHEMA_TYPE_MISMATCH",
+    "SCHEMA_FORMAT_INVALID",
+    "SCHEMA_CONSTRAINT_VIOLATION",
+    "SCHEMA_ADDITIONAL_PROPERTY_FORBIDDEN",
+]
+
+_ALLOWED_SCHEMA_CODES: frozenset[str] = frozenset(
+    {
+        "SCHEMA_REQUIRED_FIELD_MISSING",
+        "SCHEMA_TYPE_MISMATCH",
+        "SCHEMA_FORMAT_INVALID",
+        "SCHEMA_CONSTRAINT_VIOLATION",
+        "SCHEMA_ADDITIONAL_PROPERTY_FORBIDDEN",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SchemaRepairIssue:
+    code: SchemaIssueCode
+    path: str
+    message: str
+    repairable: bool = True
+
+    def __post_init__(self) -> None:
+        if self.code not in _ALLOWED_SCHEMA_CODES:
+            msg = f"schema issue code {self.code!r} is not in the allowlist"
             raise ValueError(msg)
         if len(self.message) > MAX_ISSUE_MESSAGE_LENGTH:
             msg = f"issue message must be at most {MAX_ISSUE_MESSAGE_LENGTH} characters"
@@ -68,9 +117,6 @@ def make_issue(
     message: str,
     repairable: bool = True,
 ) -> ValidationIssue:
-    if code not in _ALLOWED_ISSUE_CODES:
-        msg = f"issue code {code!r} is not in the allowlist"
-        raise ValueError(msg)
     return ValidationIssue(
         code=code,
         path=path,

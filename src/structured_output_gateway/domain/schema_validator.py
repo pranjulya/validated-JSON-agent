@@ -10,8 +10,29 @@ from structured_output_gateway.domain.types import CanonicalModel
 from structured_output_gateway.domain.validation import (
     MAX_ISSUES_PER_VALIDATION,
     MAX_MESSAGE_LENGTH,
-    ValidationIssue,
+    SchemaRepairIssue,
 )
+
+_TYPE_TO_SCHEMA_CODE: dict[str, str] = {
+    "missing": "SCHEMA_REQUIRED_FIELD_MISSING",
+    "extra_forbidden": "SCHEMA_ADDITIONAL_PROPERTY_FORBIDDEN",
+    "int_type": "SCHEMA_TYPE_MISMATCH",
+    "int_parsing": "SCHEMA_TYPE_MISMATCH",
+    "float_type": "SCHEMA_TYPE_MISMATCH",
+    "float_parsing": "SCHEMA_TYPE_MISMATCH",
+    "bool_type": "SCHEMA_TYPE_MISMATCH",
+    "bool_parsing": "SCHEMA_TYPE_MISMATCH",
+    "string_type": "SCHEMA_TYPE_MISMATCH",
+    "string_too_short": "SCHEMA_CONSTRAINT_VIOLATION",
+    "string_too_long": "SCHEMA_CONSTRAINT_VIOLATION",
+    "value_error": "SCHEMA_CONSTRAINT_VIOLATION",
+    "enum": "SCHEMA_CONSTRAINT_VIOLATION",
+    "literal_error": "SCHEMA_CONSTRAINT_VIOLATION",
+    "date_from_datetime_parsing": "SCHEMA_CONSTRAINT_VIOLATION",
+    "time_delta_parsing": "SCHEMA_CONSTRAINT_VIOLATION",
+    "url_parsing": "SCHEMA_FORMAT_INVALID",
+    "email": "SCHEMA_FORMAT_INVALID",
+}
 
 _NUMERIC_CTX_KEYS = ("max_length", "min_length", "gt", "ge", "lt", "le")
 
@@ -58,13 +79,15 @@ class SchemaValidator:
             for error in raw_errors:
                 details = cast(Mapping[str, Any], error)
                 path = _dot_path(tuple(details.get("loc") or ()))
-                issues.append(
-                    ValidationIssue(
-                        code=str(details.get("type") or "value_error"),
-                        path=path,
-                        message=_safe_message(details, path),
-                        repairable=True,
-                    )
+                mapped = _TYPE_TO_SCHEMA_CODE.get(
+                str(details.get("type") or "value_error"), "SCHEMA_CONSTRAINT_VIOLATION"
+            )
+            issues.append(
+                SchemaRepairIssue(
+                    code=mapped,  # type: ignore[arg-type]
+                    path=path or "root",
+                    message=_safe_message(details, path),
                 )
+            )
             issues.sort(key=lambda issue: (issue.path, issue.code))
             raise SchemaInvalid(tuple(issues[:MAX_ISSUES_PER_VALIDATION])) from None

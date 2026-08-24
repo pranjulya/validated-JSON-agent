@@ -112,7 +112,7 @@ class ProviderSuccess:
             object.__setattr__(
                 self,
                 "payload",
-                cast(Mapping[str, Any], _deep_freeze(self.payload)),
+                cast(Mapping[str, Any], _freeze_payload(self.payload)),
             )
 
 

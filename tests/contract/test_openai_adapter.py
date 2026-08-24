@@ -10,6 +10,7 @@ import pytest
 from openai import OpenAI
 
 from structured_output_gateway.domain.schema_projection import (
+    GATEWAY_SCHEMA_NAME_KEY,
     OPENAI_STRUCTURED_OUTPUT_STRICT,
     SchemaProjector,
 )
@@ -227,11 +228,18 @@ def test_create_kwargs_use_projected_schema_without_format_or_pattern() -> None:
     )
     provider, fake = _provider()
     provider.generate(_request(json_schema=customer))
-    sent = fake.calls[0]["response_format"]["json_schema"]["schema"]
+    envelope = fake.calls[0]["response_format"]["json_schema"]
+    sent = envelope["schema"]
+    assert envelope["name"] == "customer_profile_v1"
+    assert GATEWAY_SCHEMA_NAME_KEY not in sent
     assert "format" not in sent["properties"]["email"]
+    json.dumps(fake.calls[0]["messages"])
+    json.dumps(sent)
     fake.calls.clear()
     provider.generate(_request(json_schema=invoice))
-    sent = fake.calls[0]["response_format"]["json_schema"]["schema"]
+    envelope = fake.calls[0]["response_format"]["json_schema"]
+    sent = envelope["schema"]
+    assert envelope["name"] == "invoice_extraction_v1"
     assert "pattern" not in sent["properties"]["total"]
 
 
