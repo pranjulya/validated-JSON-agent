@@ -1915,17 +1915,83 @@ Keep `ValidationIssue` in domain. Do not put it under `api/` or reuse FastAPI/`R
 **Learn:** threat modeling and layered controls.  
 **Verify:** adversarial API/prompt tests and CI security checks pass.
 
+<!-- Added by Grok (2026-08-24): Phase 15 was three lines. Executable plan: Implementation/Phase 15 implementation.md. Limiters already exist (Phase 11); this phase hardens defaults and documents A-06. -->
+
+**Grok review (2026-08-24).** Phase 11 shipped per-process 60/min and concurrency 8. Phase 15 must not add Redis. Production must refuse placeholder keys. Optional schema allowlists emit existing `FORBIDDEN` (403). `/metrics` is locked down in production if Phase 14 mounted it.
+
+#### Phase 15 in scope *(added by Grok, 2026-08-24)*
+
+- Production boot policy: no empty/`dev-local-key`/short (<16) API keys; docs/OpenAPI stay off; no traceback in JSON.
+- Secure headers; optional per-key schema allowlist (unset = all callable).
+- Adversarial tests (injection, delimiter escape, oversize, discovery does not leak templates) with the **fake** provider.
+- CI: pip-audit, secret scan, SBOM when practical.
+- `docs/operations/multi-instance-limits.md` (N replicas × per-process caps).
+
+#### Phase 15 out of scope *(added by Grok, 2026-08-24)*
+
+- Redis, JWT/OIDC, Docker (Phase 16), goldens (Phase 17), changing retry budgets.
+- Key rotation (A-09).
+
+#### Phase 15 contracts *(added by Grok, 2026-08-24)*
+
+1. 403 is authorization (allowlist miss), 401 is missing/wrong key.
+2. Production `/metrics` is 404 unless `GATEWAY_METRICS_TOKEN` matches; live/ready stay open.
+3. Do not log API keys. Do not rewrite Phase 5 templates without a failing adversarial test.
+
 ### Phase 16 — Production Packaging
 
 **Build:** Docker image, non-root runtime, graceful shutdown, readiness, local compose stack.  
 **Learn:** container lifecycle, connection draining, supply-chain basics.  
 **Verify:** clean build, container smoke test, migrations, shutdown behavior.
 
+<!-- Added by Grok (2026-08-24): Phase 16 expansion. Executable plan: Implementation/Phase 16 implementation.md. Replaces the current test that `/health/ready` is 404. -->
+
+**Grok review (2026-08-24).** Ready was deferred from Phase 11/12 on purpose. This phase adds it and **must not** probe the LLM (A-11). Migrations stay a separate compose service, not `create_app`.
+
+#### Phase 16 in scope *(added by Grok, 2026-08-24)*
+
+- Non-root `python:3.12-slim` image; `docker-compose.yml` with Postgres + `alembic upgrade head` init + API.
+- `GET /health/ready`: settings + registry + DB `ping()` when wired; 503 `{status, reason: database}` with no DSN; live still 200 if DB is down.
+- Graceful shutdown drain **70s** (> 60s deadline).
+- Smoke: build, migrate, live, ready, `GET /v1/schemas` — **no** live OpenAI key.
+
+#### Phase 16 out of scope *(added by Grok, 2026-08-24)*
+
+- Kubernetes. `create_all` on startup. Provider smoke (Phase 17). Portfolio README (Phase 18).
+
+#### Phase 16 contracts *(added by Grok, 2026-08-24)*
+
+1. Ready is unauthenticated. Provider down + DB up → ready 200.
+2. `test_ready_is_absent` is replaced, not left as 404.
+3. API workers do not race migrations; one migrate job runs first.
+
 ### Phase 17 — Evaluation and Resilience Validation
 
 **Build:** golden set, opt-in provider smoke suite, load/fault tests, runbooks.  
 **Learn:** output-quality measurement and incident response.  
 **Verify:** agreed reliability thresholds and worst-case retry amplification are documented from evidence.
+
+<!-- Added by Grok (2026-08-24): Phase 17 expansion. Executable plan: Implementation/Phase 17 implementation.md. Phase 1 schema JSON fixtures are not source goldens. -->
+
+**Grok review (2026-08-24).** Correctness stays with fakes. Live smoke is a cap of **three** calls per session and is deselected by default. Do not raise retry limits because goldens fail. Cite Phase 9/10 tests for amplification instead of forking the orchestrator.
+
+#### Phase 17 in scope *(added by Grok, 2026-08-24)*
+
+- ≥10 **source-text** goldens per schema with invariant expectations + scripted fake payloads for deterministic pytest.
+- `pytest.mark.provider` smoke (one happy live call per schema, hard cap 3); default `pytest` excludes it.
+- Fault/load **evidence** (`docs/operations/resilience-evidence.md`) using fakes; mark slow load separately.
+- Runbooks: provider outage, persist-fail-closed, validation spike, retry storm.
+
+#### Phase 17 out of scope *(added by Grok, 2026-08-24)*
+
+- Source-grounding issue codes (A-01). Fine-tuning. Changing 5/3/2/60 budgets without ADR.
+- Phase 18 Q&A and demo script.
+
+#### Phase 17 contracts *(added by Grok, 2026-08-24)*
+
+1. Default CI never hits the network for an LLM.
+2. Live asserts schema/business invariants, not exact prose.
+3. Invented-but-schema-valid fields remain V1-accepted; fix prompts, not validators.
 
 ### Phase 18 — Documentation and Portfolio Demo
 
