@@ -33,6 +33,14 @@ def create_app(
         from structured_output_gateway.api.auth import verify_hmac_key as _verify_hmac_key
 
         _verify_hmac_key(resolved.input_hmac_key)
+        if not resolved.idempotency_encryption_key:
+            msg = "IDEMPOTENCY_ENCRYPTION_KEY must be set in production"
+            raise ValueError(msg)
+        from structured_output_gateway.infrastructure.persistence.crypto import (
+            verify_idempotency_encryption_key as _verify_idem_key,
+        )
+
+        _verify_idem_key(resolved.idempotency_encryption_key)
     resolved_registry = registry if registry is not None else build_default_registry()
     docs_enabled = resolved.environment != "production"
     app = FastAPI(
@@ -46,6 +54,15 @@ def create_app(
     app.state.registry = resolved_registry
     if generation_service is not None:
         app.state.generation_service = generation_service
+        # Use test-provided repo/persistence or explicit None
+        if not hasattr(app.state, "generation_repository"):
+            app.state.generation_repository = None
+        if not hasattr(app.state, "idempotency_store"):
+            app.state.idempotency_store = None
+        if not hasattr(app.state, "input_hmac_key"):
+            app.state.input_hmac_key = None
+        if not hasattr(app.state, "idempotency_encryption_key"):
+            app.state.idempotency_encryption_key = None
     elif resolved.database_url:
         from structured_output_gateway.api.auth import verify_hmac_key as _verify_hmac_key2
         from structured_output_gateway.infrastructure.persistence.repository import (
@@ -57,6 +74,15 @@ def create_app(
         )
 
         _verify_hmac_key2(resolved.input_hmac_key)
+        if resolved.idempotency_encryption_key:
+            from structured_output_gateway.infrastructure.persistence.crypto import (
+                verify_idempotency_encryption_key as _verify_idem_key2,
+            )
+
+            _verify_idem_key2(resolved.idempotency_encryption_key)
+            idem_key = __import__("base64").b64decode(resolved.idempotency_encryption_key)
+        else:
+            idem_key = None
         engine = create_engine_from_url(
             resolved.database_url,
             pool_size=resolved.db_pool_size,
@@ -69,10 +95,14 @@ def create_app(
         app.state.generation_repository = PostgresGenerationRepository(session_factory)
         hmac_key = _verify_hmac_key2(resolved.input_hmac_key)
         app.state.input_hmac_key = hmac_key
+        app.state.idempotency_encryption_key = idem_key
+        app.state.idempotency_ttl_seconds = resolved.idempotency_ttl_seconds
     else:
         app.state.generation_service = generation_service
         app.state.generation_repository = None
         app.state.input_hmac_key = None
+        app.state.idempotency_store = None
+        app.state.idempotency_encryption_key = None
     app.state.rate_limiter = RateLimiter(per_minute=resolved.rate_limit_per_minute)
     app.state.concurrency_limiter = ConcurrencyLimiter(max_concurrency=resolved.max_concurrency)
     install_error_handlers(app)

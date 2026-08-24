@@ -24,6 +24,7 @@ def test_production_hides_docs() -> None:
             _env_file=None,
             database_url="postgresql+psycopg://user:pass@localhost/db",
             input_hmac_key="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+            idempotency_encryption_key="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
         )
     )
     client = TestClient(app)

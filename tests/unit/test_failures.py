@@ -89,6 +89,7 @@ EXPECTED = {
         503,
         False,
     ),
+    FailureCode.IDEMPOTENCY_CONFLICT: (FailureLayer.api, RetryDomain.never, 409, False),
     FailureCode.INTERNAL_ERROR: (FailureLayer.unknown, RetryDomain.never, 500, False),
 }
 
@@ -118,6 +119,7 @@ EXPECTED_MESSAGES = {
     FailureCode.PROVIDER_RETRY_EXHAUSTED: "The provider retry budget was exhausted.",
     FailureCode.DEADLINE_EXCEEDED: "The request deadline was exceeded.",
     FailureCode.PERSISTENCE_ERROR: "The request could not be recorded safely.",
+    FailureCode.IDEMPOTENCY_CONFLICT: "Idempotency key reused with a different request.",
     FailureCode.INTERNAL_ERROR: "An internal error occurred.",
 }
 

@@ -28,6 +28,7 @@ class FailureCode(enum.StrEnum):
     PROVIDER_RETRY_EXHAUSTED = "PROVIDER_RETRY_EXHAUSTED"
     DEADLINE_EXCEEDED = "DEADLINE_EXCEEDED"
     PERSISTENCE_ERROR = "PERSISTENCE_ERROR"
+    IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT"
     INTERNAL_ERROR = "INTERNAL_ERROR"
 
 
@@ -178,6 +179,12 @@ _CATALOG: dict[FailureCode, FailureSpec] = {
         RetryDomain.never,
         503,
         "The request could not be recorded safely.",
+    ),
+    FailureCode.IDEMPOTENCY_CONFLICT: _spec(
+        FailureLayer.api,
+        RetryDomain.never,
+        409,
+        "Idempotency key reused with a different request.",
     ),
     FailureCode.INTERNAL_ERROR: _spec(
         FailureLayer.unknown, RetryDomain.never, 500, "An internal error occurred."

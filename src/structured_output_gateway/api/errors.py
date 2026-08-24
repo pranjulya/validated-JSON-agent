@@ -44,6 +44,9 @@ def _envelope(
     return {"error": error}
 
 
+envelope_for_idempotency = _envelope
+
+
 def build_error_response(
     *,
     request: Request,

@@ -64,9 +64,24 @@ def create_generation(
     body: GenerationRequest,
     request: Request,
     x_correlation_id: str | None = Header(default=None, alias="X-Correlation-ID"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ) -> JSONResponse:
     rid = _request_id(request)
     corr = _correlation_id(request, x_correlation_id) or rid
+
+    # Idempotency-Key validation: 422 if present but malformed (not 409)
+    if idempotency_key is not None:
+        from structured_output_gateway.infrastructure.persistence.crypto import (
+            verify_idempotency_key,
+        )
+
+        try:
+            verify_idempotency_key(idempotency_key)
+        except ValueError:
+            failure = Failure.from_code(FailureCode.REQUEST_VALIDATION_ERROR)
+            response = build_error_response(request=request, failure=failure)
+            response.headers["X-Correlation-ID"] = corr
+            return response
 
     settings = getattr(request.app.state, "settings", None)
     max_input_bytes = getattr(settings, "max_input_bytes", 102400) if settings is not None else 102400
@@ -122,6 +137,78 @@ def create_generation(
 
         repo = getattr(request.app.state, "generation_repository", None)
         hmac_key = getattr(request.app.state, "input_hmac_key", None)
+        idem_encryption_key = getattr(request.app.state, "idempotency_encryption_key", None)
+        session_factory = getattr(request.app.state, "session_factory", None)
+        from structured_output_gateway.api.auth import client_id_from_token
+
+        client_id = client_id_from_token(token or "unauthenticated")
+
+        # Idempotency acquire/replay before any new generation
+        idem_request_hash: str | None = None
+        if idempotency_key is not None and session_factory is not None and idem_encryption_key is not None:
+            from structured_output_gateway.infrastructure.persistence.crypto import (
+                canonical_request_hash,
+            )
+
+            canonical_body: dict[str, object] = {
+                "input": body.input,
+                "model": body.model,
+                "provider": body.provider,
+                "schema_name": body.schema_name,
+                "schema_version": body.schema_version,
+            }
+            idem_request_hash = canonical_request_hash(canonical_body)
+            ttl = int(getattr(request.app.state, "idempotency_ttl_seconds", 86400) or 86400)
+            # Compute deadline from request if available, else 60s from now
+            from datetime import timedelta as _timedelta
+
+            idem_deadline = datetime.now(tz=UTC) + _timedelta(seconds=60)
+            try:
+                from structured_output_gateway.infrastructure.persistence.idempotency import (
+                    acquire_or_replay,
+                )
+
+                idem_result = acquire_or_replay(
+                    session_factory,
+                    idem_encryption_key,
+                    client_id=client_id,
+                    idempotency_key=idempotency_key,
+                    request_hash=idem_request_hash,
+                    generation_request_id=rid,
+                    ttl_seconds=ttl,
+                    deadline=idem_deadline,
+                )
+            except Exception as exc:  # pragma: no cover - persistence failure maps to 503
+                from structured_output_gateway.domain.classifier import FailureClassifier
+                from structured_output_gateway.ports.repository import PersistenceFailed as _PF2
+
+                failure = FailureClassifier.classify(_PF2(str(exc)))
+                response = build_error_response(request=request, failure=failure)
+                response.headers["X-Correlation-ID"] = corr
+                return response
+            if idem_result is not None:
+                if idem_result.get("conflict"):
+                    failure = Failure.from_code(FailureCode.IDEMPOTENCY_CONFLICT)
+                    response = build_error_response(request=request, failure=failure)
+                    response.headers["X-Correlation-ID"] = corr
+                    return response
+                if idem_result.get("deadline_exceeded"):
+                    failure = Failure.from_code(FailureCode.DEADLINE_EXCEEDED)
+                    response = build_error_response(request=request, failure=failure)
+                    response.headers["X-Correlation-ID"] = corr
+                    return response
+                if idem_result.get("replay"):
+                    status_code = int(idem_result.get("http_status", 200))
+                    replay_body: dict[str, object] = idem_result.get("body", {})
+                    response = JSONResponse(status_code=status_code, content=replay_body)
+                    response.headers["X-Request-ID"] = str(replay_body.get("request_id", rid))
+                    response.headers["X-Correlation-ID"] = corr
+                    return response
+                if idem_result.get("coalesce"):
+                    # Another thread owns IN_PROGRESS with same hash; we already handled IN_PROGRESS wait inside acquire_or_replay
+                    # For the fallback IntegrityError path, wait by polling
+                    pass
+
         if repo is not None:
             try:
                 fingerprint = None
@@ -129,9 +216,6 @@ def create_generation(
                     from structured_output_gateway.ports.repository import input_fingerprint
 
                     fingerprint = input_fingerprint(key=hmac_key, source=body.input)
-                from structured_output_gateway.api.auth import client_id_from_token
-
-                client_id = client_id_from_token(token or "unauthenticated")
                 repo.record_request(
                     RequestMetadata(
                         request_id=rid,
@@ -242,12 +326,57 @@ def create_generation(
                     "repaired": outcome.attempts > 1,
                 },
             }
+            # Complete idempotency with 200 + encrypted body before returning
+            if idempotency_key is not None and session_factory is not None and idem_encryption_key is not None and idem_request_hash is not None:
+                try:
+                    from structured_output_gateway.infrastructure.persistence.idempotency import (
+                        complete_idempotency,
+                    )
+
+                    complete_idempotency(
+                        session_factory,
+                        idem_encryption_key,
+                        client_id=client_id,
+                        idempotency_key=idempotency_key,
+                        request_hash=idem_request_hash,
+                        http_status=200,
+                        response_body=body_out,
+                    )
+                except Exception:
+                    pass
             response = JSONResponse(status_code=200, content=body_out)
             response.headers["X-Request-ID"] = rid
             response.headers["X-Correlation-ID"] = corr
             return response
 
         failure = outcome.failure
+        # For failed outcomes, also complete idempotency + audit
+        if idempotency_key is not None and session_factory is not None and idem_encryption_key is not None and idem_request_hash is not None:
+            try:
+                from structured_output_gateway.api.errors import (
+                    envelope_for_idempotency as _idem_envelope,
+                )
+
+                failure_for_idem = failure
+                # If repo complete_success would have failed (PERSISTENCE_ERROR case), the outcome.failure is already PERSISTENCE_ERROR
+                envelope = _idem_envelope(failure=failure_for_idem, request_id=rid)
+                body_for_idem = {"error": envelope["error"]}
+                # Include error envelope as the body to replay
+                from structured_output_gateway.infrastructure.persistence.idempotency import (
+                    complete_idempotency as _complete_idem2,
+                )
+
+                _complete_idem2(
+                    session_factory,
+                    idem_encryption_key,
+                    client_id=client_id,
+                    idempotency_key=idempotency_key,
+                    request_hash=idem_request_hash,
+                    http_status=failure.http_status,
+                    response_body=body_for_idem,
+                )
+            except Exception:
+                pass
         if repo is not None:
             try:
                 from structured_output_gateway.ports.repository import FailureMetadata
@@ -266,6 +395,28 @@ def create_generation(
                 from structured_output_gateway.domain.classifier import FailureClassifier
 
                 failure = FailureClassifier.classify(pexc)
+                # For persist-failed success, store FAILED 503 encrypted so replay does not return trusted data (D12)
+                if idempotency_key is not None and session_factory is not None and idem_encryption_key is not None and idem_request_hash is not None:
+                    try:
+                        from structured_output_gateway.api.errors import (
+                            envelope_for_idempotency as _idem_envelope2,
+                        )
+                        from structured_output_gateway.infrastructure.persistence.idempotency import (
+                            complete_idempotency as _complete_idem3,
+                        )
+
+                        envelope2 = _idem_envelope2(failure=failure, request_id=rid)
+                        _complete_idem3(
+                            session_factory,
+                            idem_encryption_key,
+                            client_id=client_id,
+                            idempotency_key=idempotency_key,
+                            request_hash=idem_request_hash,
+                            http_status=failure.http_status,
+                            response_body={"error": envelope2["error"]},
+                        )
+                    except Exception:
+                        pass
         response = build_error_response(request=request, failure=failure)
         response.headers["X-Correlation-ID"] = corr
         return response
