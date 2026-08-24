@@ -65,6 +65,9 @@ class SchemaKey:
 @dataclass(frozen=True, slots=True)
 class PromptPolicy:
     schema_key: SchemaKey
+    task_line: str = ""
+    constraints_block: str = ""
+    invention_line: str = ""
 
 
 @dataclass(frozen=True)
@@ -227,7 +230,19 @@ class RegistryBuilder:
             )
         except Exception as exc:
             raise RegistryBuildError(f"projector failed for {key}: {exc}") from exc
-        prompt_policy = PromptPolicy(schema_key=key)
+        prompt_policy: PromptPolicy
+        try:
+            from structured_output_gateway.domain.prompt_templates import policy_for as _policy_for
+
+            _template = _policy_for(name, version)
+            prompt_policy = PromptPolicy(
+                schema_key=key,
+                task_line=_template["task_line"],
+                constraints_block=_template["constraints_block"],
+                invention_line=_template["invention_line"],
+            )
+        except KeyError:
+            prompt_policy = PromptPolicy(schema_key=key)
         resolved_title = title if title is not None else _title(model_type)
         resolved_description = description if description is not None else _description(model_type)
         resolved_examples = (

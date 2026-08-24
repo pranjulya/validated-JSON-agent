@@ -56,7 +56,7 @@ def test_missing_email() -> None:
         SchemaValidator.validate({"name": "A"}, CustomerProfileV1)
     codes = {issue.code for issue in exc_info.value.issues}
     paths = {issue.path for issue in exc_info.value.issues}
-    assert "missing" in codes
+    assert "SCHEMA_REQUIRED_FIELD_MISSING" in codes
     assert "email" in paths
 
 
