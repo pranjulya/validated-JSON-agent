@@ -9,7 +9,7 @@ from structured_output_gateway.domain.failures import (
 )
 from structured_output_gateway.domain.parsing import ParseFailed
 from structured_output_gateway.domain.registry import SchemaNotFound, SchemaVersionDisabled
-from structured_output_gateway.domain.validation import ValidationIssue
+from structured_output_gateway.domain.validation import SchemaRepairIssue, ValidationIssue
 from structured_output_gateway.ports.provider import ProviderError, ProviderErrorKind
 
 __all__ = [
@@ -26,7 +26,7 @@ __all__ = [
 
 @dataclass(frozen=True)
 class SchemaInvalid(Exception):
-    issues: tuple[ValidationIssue, ...] = ()
+    issues: tuple[SchemaRepairIssue, ...] = ()
 
 
 @dataclass(frozen=True)

@@ -81,7 +81,7 @@ def test_make_issue_rejects_unknown_code_at_runtime() -> None:
 
 
 def test_validation_issue_rejects_forbidden_source_grounding_codes() -> None:
-    with pytest.raises(ValueError, match="not allowed"):
+    with pytest.raises(ValueError, match="allowlist"):
         ValidationIssue(
             code="CUSTOMER_FIELD_NOT_PRESENT_IN_SOURCE",
             path="field",

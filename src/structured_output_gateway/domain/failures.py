@@ -5,8 +5,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from structured_output_gateway.domain.validation import ValidationIssue
-
 
 class FailureCode(enum.StrEnum):
     AUTHENTICATION_FAILED = "AUTHENTICATION_FAILED"
@@ -198,7 +196,7 @@ class Failure:
     public_message: str
     envelope_retryable: bool
     cause_code: FailureCode | None = None
-    issues: tuple[ValidationIssue, ...] = ()
+    issues: tuple[object, ...] = ()
 
     @classmethod
     def from_code(
@@ -206,7 +204,7 @@ class Failure:
         code: FailureCode,
         *,
         cause_code: FailureCode | None = None,
-        issues: tuple[ValidationIssue, ...] = (),
+        issues: tuple[object, ...] = (),
         retry_domain: RetryDomain | None = None,
     ) -> Failure:
         spec = CATALOG[code]
