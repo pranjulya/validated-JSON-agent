@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import pathlib
+
 from fastapi.testclient import TestClient
 
 from structured_output_gateway.config import Settings
+from structured_output_gateway.domain.failures import CATALOG, FailureCode
 from structured_output_gateway.domain.registry import Lifecycle, RegistryBuilder
 from structured_output_gateway.domain.schemas.customer_profile_v1 import CustomerProfileV1
 from structured_output_gateway.domain.types import CanonicalModel
@@ -43,6 +46,10 @@ def test_v1_schemas_no_header_401() -> None:
     assert body["error"]["retryable"] is False
     assert "request_id" in body["error"]
     assert response.headers.get("X-Request-ID")
+    spec = CATALOG[FailureCode.AUTHENTICATION_FAILED]
+    assert response.status_code == spec.http_status
+    assert body["error"]["message"] == spec.public_message
+    assert body["error"]["retryable"] is spec.envelope_retryable
 
 
 def test_v1_schemas_wrong_key_401() -> None:
@@ -90,6 +97,10 @@ def test_detail_unknown_404() -> None:
     assert response.status_code == 404
     assert response.json()["error"]["code"] == "SCHEMA_NOT_FOUND"
     assert response.headers.get("X-Request-ID")
+    spec = CATALOG[FailureCode.SCHEMA_NOT_FOUND]
+    assert response.status_code == spec.http_status
+    assert response.json()["error"]["message"] == spec.public_message
+    assert response.json()["error"]["retryable"] is spec.envelope_retryable
 
 
 def test_detail_wrong_version_404() -> None:
@@ -120,6 +131,24 @@ def test_detail_disabled_409() -> None:
     response = client.get("/v1/schemas/probe/versions/1", headers=_auth("k"))
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "SCHEMA_VERSION_DISABLED"
+    spec = CATALOG[FailureCode.SCHEMA_VERSION_DISABLED]
+    assert response.status_code == spec.http_status
+    assert response.json()["error"]["message"] == spec.public_message
+    assert response.json()["error"]["retryable"] is spec.envelope_retryable
+
+
+def test_api_error_modules_do_not_duplicate_catalog_messages() -> None:
+    paths = (
+        "src/structured_output_gateway/api/auth.py",
+        "src/structured_output_gateway/api/errors.py",
+    )
+    source = "\n".join(pathlib.Path(path).read_text() for path in paths)
+    for code in (
+        FailureCode.AUTHENTICATION_FAILED,
+        FailureCode.SCHEMA_NOT_FOUND,
+        FailureCode.SCHEMA_VERSION_DISABLED,
+    ):
+        assert CATALOG[code].public_message not in source
 
 
 def test_post_generations_still_404() -> None:
