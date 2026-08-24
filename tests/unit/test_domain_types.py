@@ -1,11 +1,17 @@
 import json
+from decimal import Decimal
 
 import pytest
 from pydantic import ValidationError
 
 from structured_output_gateway.domain.schemas.customer_profile_v1 import CustomerProfileV1
 from structured_output_gateway.domain.schemas.invoice_extraction_v1 import InvoiceExtractionV1
-from structured_output_gateway.domain.types import CanonicalModel
+from structured_output_gateway.domain.types import CanonicalModel, quantize_money
+
+
+def test_quantize_money_uses_round_half_up() -> None:
+    assert quantize_money(Decimal("2.005")) == Decimal("2.01")
+    assert quantize_money(Decimal("2.004")) == Decimal("2.00")
 
 
 def test_canonical_model_forbids_extra_fields() -> None:

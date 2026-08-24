@@ -1,7 +1,8 @@
 from functools import lru_cache
+from typing import Annotated
 
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class Settings(BaseSettings):
@@ -9,13 +10,16 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        populate_by_name=True,
     )
 
     app_name: str = "structured-output-gateway"
     environment: str = "local"
     log_level: str = "INFO"
     request_deadline_seconds: int = Field(default=60, ge=1, le=120)
-    api_keys: tuple[str, ...] = Field(default=())
+    api_keys: Annotated[tuple[str, ...], NoDecode] = Field(
+        default=(), validation_alias="GATEWAY_API_KEYS"
+    )
 
     @field_validator("api_keys", mode="before")
     @classmethod

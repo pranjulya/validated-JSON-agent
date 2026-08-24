@@ -4,9 +4,12 @@ from structured_output_gateway.domain.schemas.support_ticket_v1 import (
     SupportTicketV1,
     TicketPriority,
 )
-from structured_output_gateway.domain.validation import ValidationIssue
+from structured_output_gateway.domain.validation import (
+    SECURITY_TICKET_PRIORITY_TOO_LOW,
+    ValidationIssue,
+    make_issue,
+)
 
-_CODE = "SECURITY_TICKET_PRIORITY_TOO_LOW"
 _ALLOWED = (TicketPriority.high, TicketPriority.urgent)
 
 
@@ -16,10 +19,9 @@ class SupportTicketV1Validator:
             return ()
         message = f"security tickets must have priority high or urgent; got {model.priority.value}"
         return (
-            ValidationIssue(
-                code=_CODE,
+            make_issue(
+                code=SECURITY_TICKET_PRIORITY_TOO_LOW,
                 path="priority",
-                message=message[:256],
-                repairable=True,
+                message=message,
             ),
         )

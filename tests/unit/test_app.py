@@ -1,3 +1,8 @@
+import os
+import subprocess
+import sys
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 from structured_output_gateway.config import Settings
@@ -29,6 +34,26 @@ def test_empty_api_keys_fails_startup() -> None:
 
     with pytest.raises(ValueError, match="GATEWAY_API_KEYS"):
         create_app(Settings(api_keys=(), environment="test", _env_file=None))
+
+
+def test_asgi_import_fails_when_api_key_allowlist_is_empty(tmp_path: Path) -> None:
+    env = os.environ.copy()
+    env.pop("API_KEYS", None)
+    env.pop("GATEWAY_API_KEYS", None)
+    repo_root = Path(__file__).resolve().parents[2]
+    env["PYTHONPATH"] = str(repo_root / "src")
+
+    result = subprocess.run(
+        [sys.executable, "-c", "import structured_output_gateway.main"],
+        check=False,
+        capture_output=True,
+        cwd=tmp_path,
+        env=env,
+        text=True,
+    )
+
+    assert result.returncode != 0
+    assert "GATEWAY_API_KEYS must not be empty" in result.stderr
 
 
 def test_api_keys_parsing_trims_and_drops_empty() -> None:
