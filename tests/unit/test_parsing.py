@@ -70,6 +70,26 @@ def test_payload_datetime_is_not_json() -> None:
         ResponseParser.parse(_success(payload={"when": date(2026, 8, 24)}))
 
 
+def test_payload_tuple_is_not_json() -> None:
+    with pytest.raises(ParseFailed, match="payload_not_json"):
+        ResponseParser.parse(_success(payload={"items": (1, 2)}))
+
+
+def test_payload_non_string_key_is_not_json() -> None:
+    with pytest.raises(ParseFailed, match="non_string_key"):
+        ResponseParser.parse(_success(payload={1: "value"}))  # type: ignore[dict-item]
+
+
+def test_text_bytes_are_rejected() -> None:
+    with pytest.raises(ParseFailed, match="text_not_string"):
+        ResponseParser.parse(_success(text=b"{}"))  # type: ignore[arg-type]
+
+
+def test_payload_list_array_is_json() -> None:
+    parsed = ResponseParser.parse(_success(payload={"items": [1, 2]}))
+    assert parsed == {"items": [1, 2]}
+
+
 def test_refused_success_is_programmer_error() -> None:
     with pytest.raises(ValueError, match="refused"):
         ResponseParser.parse(_success(refused=True, text="{}"))

@@ -42,5 +42,6 @@
     "priority",
     "description"
   ],
-  "type": "object"
+  "type": "object",
+  "x-gateway-schema-name": "support_ticket_v1"
 }

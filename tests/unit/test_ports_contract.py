@@ -158,7 +158,7 @@ def test_provider_success_defensively_freezes_nested_payload() -> None:
     )
     cast(list[str], cast(dict[str, object], payload["result"])["items"]).append("b")
     result = cast(Mapping[str, object], success.payload["result"] if success.payload else {})
-    assert result["items"] == ("a",)
+    assert result["items"] == ["a"]
     with pytest.raises(TypeError):
         result["items"] = ()  # type: ignore[index]
 

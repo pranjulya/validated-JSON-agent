@@ -20,5 +20,6 @@
     "email",
     "age"
   ],
-  "type": "object"
+  "type": "object",
+  "x-gateway-schema-name": "customer_profile_v1"
 }

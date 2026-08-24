@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from copy import deepcopy
 from typing import Any, cast
 
@@ -46,6 +47,18 @@ _UNSUPPORTED_TYPE_KEYS = frozenset(
 
 class ProjectionError(ValueError):
     pass
+
+
+GATEWAY_SCHEMA_NAME_KEY = "x-gateway-schema-name"
+
+
+def provider_schema_name(model: type[BaseModel]) -> str:
+    module = sys.modules.get(model.__module__)
+    name = getattr(model, "SCHEMA_NAME", None) or getattr(module, "SCHEMA_NAME", None)
+    version = getattr(model, "SCHEMA_VERSION", None) or getattr(module, "SCHEMA_VERSION", None)
+    if isinstance(name, str) and isinstance(version, str) and name and version:
+        return f"{name}_v{version}"
+    return "gateway_schema"
 
 
 def _assert_ref_resolvable(ref: str, root: dict[str, Any]) -> None:
@@ -167,4 +180,5 @@ class SchemaProjector:
         projected = _project_node(public, public)
         if not isinstance(projected, dict):
             raise ProjectionError("projected schema must be an object")
+        projected[GATEWAY_SCHEMA_NAME_KEY] = provider_schema_name(model)
         return cast(dict[str, Any], projected)
