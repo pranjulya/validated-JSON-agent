@@ -15,6 +15,7 @@ __all__ = ["ResilientLLMProvider"]
 
 BASE_DELAY_SECONDS = 0.25
 CAP_DELAY_SECONDS = 8.0
+MAX_PROVIDER_RETRIES_PER_STREAK = 2
 
 
 class ResilientLLMProvider:
@@ -55,10 +56,14 @@ class ResilientLLMProvider:
 
             failure = FailureClassifier.classify(result)
             action = RetryPolicy.decide(failure, current_budget, self._clock.now())
-            if action is not RetryAction.provider_retry:
+            if (
+                action is not RetryAction.provider_retry
+                or provider_retries >= MAX_PROVIDER_RETRIES_PER_STREAK
+            ):
                 terminal_failure = failure
                 if failure.retry_domain is RetryDomain.provider_retry and (
                     current_budget.provider_calls_remaining == 0
+                    or provider_retries >= MAX_PROVIDER_RETRIES_PER_STREAK
                     or (provider_retries > 0 and current_budget.provider_retries_remaining == 0)
                 ):
                     terminal_failure = Failure.from_code(
