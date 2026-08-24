@@ -1,3 +1,4 @@
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -8,8 +9,11 @@ from structured_output_gateway.domain.schemas.invoice_extraction_v1 import Invoi
 from structured_output_gateway.domain.schemas.support_ticket_v1 import SupportTicketV1
 from structured_output_gateway.domain.validation import (
     FORBIDDEN_V1_CODES,
+    INVOICE_LINE_TOTAL_MISMATCH,
     MAX_ISSUES_PER_VALIDATION,
     ValidationIssue,
+    cap_issues,
+    make_issue,
 )
 from structured_output_gateway.domain.validators import (
     LINE_TOTAL_CODE,
@@ -58,15 +62,83 @@ def _ticket_data(**overrides: object) -> dict[str, object]:
 
 
 def test_issue_is_frozen() -> None:
-    issue = ValidationIssue(code="X", path="p", message="m", repairable=True)
+    issue = ValidationIssue(
+        code=INVOICE_LINE_TOTAL_MISMATCH, path="p", message="m", repairable=True
+    )
     with pytest.raises((AttributeError, TypeError)):
         issue.code = "Y"  # type: ignore[misc]
 
 
 def test_issue_equality() -> None:
-    a = ValidationIssue(code="X", path="p", message="m", repairable=True)
-    b = ValidationIssue(code="X", path="p", message="m", repairable=True)
+    a = ValidationIssue(code=INVOICE_LINE_TOTAL_MISMATCH, path="p", message="m", repairable=True)
+    b = ValidationIssue(code=INVOICE_LINE_TOTAL_MISMATCH, path="p", message="m", repairable=True)
     assert a == b
+
+
+def test_make_issue_rejects_unknown_code_at_runtime() -> None:
+    with pytest.raises(ValueError, match="allowlist"):
+        make_issue(code="NOT_ALLOWLISTED", path="field", message="invalid")  # type: ignore[arg-type]
+
+
+def test_validation_issue_rejects_forbidden_source_grounding_codes() -> None:
+    with pytest.raises(ValueError, match="allowlist"):
+        ValidationIssue(
+            code="CUSTOMER_FIELD_NOT_PRESENT_IN_SOURCE",
+            path="field",
+            message="invalid",
+            repairable=True,
+        )
+
+
+def test_make_issue_rejects_overlong_message_instead_of_truncating() -> None:
+    with pytest.raises(ValueError, match="256"):
+        make_issue(
+            code=INVOICE_LINE_TOTAL_MISMATCH,
+            path="field",
+            message="x" * 257,
+        )
+
+
+def test_make_issue_defaults_to_repairable() -> None:
+    issue = make_issue(
+        code=INVOICE_LINE_TOTAL_MISMATCH,
+        path="field",
+        message="invalid",
+    )
+
+    assert issue.repairable is True
+
+
+def test_cap_issues_keeps_first_twenty_in_order() -> None:
+    issues = tuple(
+        make_issue(
+            code=INVOICE_LINE_TOTAL_MISMATCH,
+            path=f"line_items.{index}",
+            message="invalid",
+        )
+        for index in range(MAX_ISSUES_PER_VALIDATION + 1)
+    )
+
+    capped = cap_issues(issues)
+
+    assert len(capped) == MAX_ISSUES_PER_VALIDATION
+    assert capped[0].path == "line_items.0"
+    assert capped[-1].path == "line_items.19"
+
+
+def test_cap_issues_does_not_consume_item_twenty_one() -> None:
+    def overproducing_issues() -> Iterator[ValidationIssue]:
+        for index in range(MAX_ISSUES_PER_VALIDATION):
+            yield make_issue(
+                code=INVOICE_LINE_TOTAL_MISMATCH,
+                path=f"line_items.{index}",
+                message="invalid",
+            )
+        raise AssertionError("cap consumed beyond the first twenty issues")
+
+    capped = cap_issues(overproducing_issues())
+
+    assert len(capped) == MAX_ISSUES_PER_VALIDATION
 
 
 def test_forbidden_codes_constant() -> None:

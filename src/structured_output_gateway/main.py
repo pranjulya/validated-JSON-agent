@@ -36,7 +36,4 @@ def create_app(
     return app
 
 
-try:
-    app = create_app()
-except ValueError:
-    app = create_app(Settings(api_keys=("dev-local-key",), _env_file=None))  # type: ignore[call-arg]
+app = create_app()

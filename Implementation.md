@@ -687,7 +687,7 @@ stateDiagram-v2
 
 ### 10.1 Provider Adapter Contract
 
-The application passes a provider-neutral request containing messages, the **provider-safe** JSON Schema projection, model alias, temperature policy (`0` in V1), output-token limit, correlation context, and deadline. The adapter translates it into the provider SDK.
+The application passes a provider-neutral request containing messages, the **provider-safe** JSON Schema projection, its stable schema/version identifier, model alias, temperature policy (`0` in V1), output-token limit, correlation context, and deadline. The adapter translates it into the provider SDK.
 
 V1 ships one adapter: an OpenAI-compatible client using native structured outputs. Raw model names are not accepted at the API; only configured aliases.
 
@@ -1924,6 +1924,7 @@ Create ADRs as decisions are implemented. Initial candidates:
 | ADR-013 | Source-grounding | Out of V1. Prompts may say “do not invent”; validators do not scan free text for field presence or urgency evidence. |
 | ADR-014 | Schema projection | Startup fails if a registered model cannot be projected onto the adapter’s supported JSON Schema subset without changing application semantics. |
 | ADR-015 | Auth and rate limits | Static bearer API keys; per-process rate and concurrency limits. Shared stores and IAM are out of V1. |
+| ADR-016 | Provider schema identity | Carry the stable schema/version identifier beside the provider-safe JSON Schema in `ProviderRequest`; adapters must not infer identity from projection keywords that may be removed. |
 
 An ADR must state context, decision, alternatives, consequences, and reversal/migration plan. Do not use ADRs to restate obvious implementation details.
 

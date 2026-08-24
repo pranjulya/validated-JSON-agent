@@ -1,7 +1,7 @@
 # Phase 4 — Application Ports and Failure Model: Implementation Plan
 
 > **Document role:** Executable Phase 4 plan. Product contracts still live in `Implementation.md`. If this file and `Implementation.md` conflict, stop and surface it — do not silently pick a side.  
-> **Status:** Ready to implement (Grok, 2026-08-24).  
+> **Status:** Implemented (Codex, 2026-08-24).
 > **Source of truth:** `Implementation.md` §22 Phase 4, §8.1–8.4 layering/types/ports, §12 failure taxonomy, §13.1–13.2 retry domains and budgets (types only), §14.3 envelope, §18.1 classifier tests, §20 layout, §25, A-02 / A-07.  
 > **Depends on:** Phase 3 registry exceptions (`SchemaNotFound`, `SchemaVersionDisabled`) and the §14.3 envelope helper.  
 > **Authorship:** Grok. Locked decisions in §3 keep this phase at **interfaces + taxonomy**, not the orchestrator, adapter, or retry loop.
@@ -18,7 +18,7 @@ For agentic workers: work this phase only. Do not implement POST `/v1/generation
 
 **Success criteria (all demonstrable):**
 
-1. Every §12 code exists as a frozen catalog entry: layer, retry domain, typical HTTP, public message, `retryable` flag for the **envelope** (client-visible).
+1. Every named §12 code exists as a frozen catalog entry: layer, retry domain, typical HTTP, public message, `retryable` flag for the **envelope** (client-visible).
 2. `FailureClassifier` maps **typed** inputs (registry exceptions, issue lists, provider error kinds) — **never** substring matching on exception messages.
 3. `RetryPolicy.decide(failure, budget)` is a **pure** function (no sleep, no I/O). Tests cover every catalog code × exhausted vs remaining budget.
 4. Ports are `typing.Protocol`s under `ports/`. No `infrastructure/` package. No provider SDK import.
@@ -62,7 +62,7 @@ For agentic workers: work this phase only. Do not implement POST `/v1/generation
 
 | # | Decision | Rationale |
 |---|---|---|
-| D1 | `FailureCode` is `enum.StrEnum` with **exactly** the 23 §12 codes. No extras. | Taxonomy is a public contract. |
+| D1 | `FailureCode` is `enum.StrEnum` with **exactly** the 22 named §12 codes. No extras. | Taxonomy is a public contract. The earlier “23” prose was an editorial miscount; the explicit catalog rows are authoritative. |
 | D2 | `RetryDomain`: `never`, `provider_retry`, `validation_repair`, `stop`. | §13.1 two retry domains + never + exhausted-stop. |
 | D3 | Catalog table (code → layer, domain, http, public_message, envelope_retryable). Single source. API and classifier read it. | Phase 3 hardcoded strings would drift. |
 | D4 | `Failure` is frozen: `code`, `layer`, `retry_domain`, `http_status`, `public_message`, `envelope_retryable`, `cause_code: FailureCode \| None` (last concrete cause when terminal is `*_EXHAUSTED`), `issues: tuple[ValidationIssue, ...]`. **No** `internal_exception` field on the public object; classifier logs/keeps cause locally only if tests need `cause_code`. | §12: internals never cross the API; `RETRY_EXHAUSTED` is not the root cause. |
@@ -144,7 +144,7 @@ For agentic workers: work this phase only. Do not implement POST `/v1/generation
 
 | File | Contents |
 |---|---|
-| `tests/unit/test_failures.py` | Parametrize all 23 codes: http, domain, envelope_retryable, message stable. Exhausted HTTP 503 vs 504. |
+| `tests/unit/test_failures.py` | Parametrize all 22 named codes: http, domain, envelope_retryable, message stable. Exhausted HTTP 503 vs 504. |
 | `tests/unit/test_classifier.py` | Each typed input → expected code; unknown `RuntimeError` → `INTERNAL_ERROR` and public message has no exception text; business repairable vs not; **anti-substring**: an exception whose message is `"timeout"` but type is `ProviderError(kind=auth)` → `PROVIDER_AUTH_ERROR`. |
 | `tests/unit/test_retry_policy.py` | Fake clock; every domain; budget exhausted vs remaining; deadline. |
 | `tests/unit/test_ports_contract.py` | Fakes implement Protocols (`@runtime_checkable` or `typing.cast` / explicit method presence). Structural test that production `src` has **no** subclass of OpenAI/SQLA. |
@@ -162,7 +162,7 @@ For agentic workers: work this phase only. Do not implement POST `/v1/generation
 
 | Scenario | Expected |
 |---|---|
-| `set(FailureCode)` | equals the 23 §12 names |
+| `set(FailureCode)` | equals the 22 named §12 codes |
 | Each code | unique http+domain+message; message len bounded (≤200), no `{exc}` interpolation |
 | `INTERNAL_ERROR` message | `"An internal error occurred."` or equivalent constant; never `str(exc)` |
 
@@ -318,7 +318,7 @@ Commit after each green task.
 
 ## 8. Verification Checklist (§25.4)
 
-- [ ] 23 codes, each tested for domain + HTTP + envelope retryable.
+- [ ] 22 named codes, each tested for domain + HTTP + envelope retryable.
 - [ ] Classifier: typed mapping; unknown → `INTERNAL_ERROR` without leaking `str(exc)`.
 - [ ] `timeout` in an auth error message does **not** become `PROVIDER_TIMEOUT`.
 - [ ] Business all-non-repairable → `never`; any repairable → `validation_repair`.
@@ -335,12 +335,12 @@ Commit after each green task.
 
 | Question | Answer |
 |---|---|
-| Why classify before retry? | |
-| Why two retry domains instead of one counter? | |
-| Why Protocols now if the adapter is Phase 6? | |
-| Why is `PERSISTENCE_ERROR` not a provider retry? | |
-| Simpler alternative rejected (`except Exception: retry`)? | |
-| Future metric? (`structured_generation_failures_total{code=...}`) — **do not add metrics this phase** | |
+| Why classify before retry? | Retry decisions must use stable typed meaning, not fragile exception text or transport-specific details. |
+| Why two retry domains instead of one counter? | Provider retries repeat one logical attempt, while validation repair creates a new logical attempt and has separate cost and stopping bounds. |
+| Why Protocols now if the adapter is Phase 6? | They lock dependency direction and let later adapters be tested against owned, provider-neutral contracts. |
+| Why is `PERSISTENCE_ERROR` not a provider retry? | Database persistence has its own bounded retry policy; repeating LLM generation cannot repair an audit-write failure. |
+| Simpler alternative rejected (`except Exception: retry`)? | It conflates permanent, policy, validation, and transient failures, causing unsafe or wasteful retries. |
+| Future metric? (`structured_generation_failures_total{code=...}`) — **do not add metrics this phase** | Count failures by the bounded `FailureCode` catalog and alert on schema/version quality trends without content-bearing labels. |
 
 ---
 

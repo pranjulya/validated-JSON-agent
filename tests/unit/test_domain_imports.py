@@ -2,16 +2,17 @@ import ast
 import pathlib
 
 
-def _domain_files() -> list[pathlib.Path]:
-    root = pathlib.Path("src/structured_output_gateway/domain")
-    return list(root.rglob("*.py"))
+def _inner_layer_files() -> list[pathlib.Path]:
+    package = pathlib.Path("src/structured_output_gateway")
+    roots = (package / "domain", package / "ports", package / "application")
+    return [path for root in roots for path in root.rglob("*.py")]
 
 
 FORBIDDEN_IMPORTS = ("fastapi", "sqlalchemy", "opentelemetry", "openai", "httpx", "psycopg")
 
 
-def test_domain_does_not_import_forbidden_modules() -> None:
-    for path in _domain_files():
+def test_inner_layers_do_not_import_forbidden_modules() -> None:
+    for path in _inner_layer_files():
         tree = ast.parse(path.read_text())
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):

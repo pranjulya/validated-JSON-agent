@@ -1,7 +1,11 @@
+from collections.abc import Mapping
 from functools import lru_cache
+from typing import Annotated
 
-from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import AliasChoices, Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+_DEFAULT_MODEL_ALIASES: dict[str, str] = {"default": "gpt-4o-mini"}
 
 
 class Settings(BaseSettings):
@@ -9,13 +13,30 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        populate_by_name=True,
     )
 
     app_name: str = "structured-output-gateway"
     environment: str = "local"
     log_level: str = "INFO"
     request_deadline_seconds: int = Field(default=60, ge=1, le=120)
-    api_keys: tuple[str, ...] = Field(default=())
+    api_keys: Annotated[tuple[str, ...], NoDecode] = Field(
+        default=(), validation_alias="GATEWAY_API_KEYS"
+    )
+    provider_api_key: str = Field(
+        default="",
+        validation_alias=AliasChoices(
+            "OPENAI_API_KEY", "GATEWAY_PROVIDER_API_KEY", "provider_api_key"
+        ),
+    )
+    provider_base_url: str = Field(
+        default="https://api.openai.com/v1",
+        validation_alias=AliasChoices("GATEWAY_PROVIDER_BASE_URL", "provider_base_url"),
+    )
+    provider_model_aliases: Annotated[Mapping[str, str], NoDecode] = Field(
+        default_factory=lambda: dict(_DEFAULT_MODEL_ALIASES),
+        validation_alias=AliasChoices("GATEWAY_MODEL_ALIASES", "provider_model_aliases"),
+    )
 
     @field_validator("api_keys", mode="before")
     @classmethod
@@ -33,6 +54,35 @@ class Settings(BaseSettings):
             raw = [part.strip() for part in value.split(",")]
             return tuple(part for part in raw if part)
         msg = "api_keys must be a comma-separated string or sequence"
+        raise ValueError(msg)
+
+    @field_validator("provider_model_aliases", mode="before")
+    @classmethod
+    def _parse_model_aliases(cls, value: object) -> Mapping[str, str]:
+        if value is None or value == "":
+            return dict(_DEFAULT_MODEL_ALIASES)
+        if isinstance(value, Mapping):
+            parsed = {
+                str(key).strip(): str(item).strip()
+                for key, item in value.items()
+                if str(key).strip() and str(item).strip()
+            }
+            return parsed or dict(_DEFAULT_MODEL_ALIASES)
+        if isinstance(value, str):
+            parsed_from_str: dict[str, str] = {}
+            for part in value.split(","):
+                token = part.strip()
+                if not token:
+                    continue
+                if "=" not in token:
+                    msg = "model aliases must be alias=model pairs"
+                    raise ValueError(msg)
+                alias, model = token.split("=", 1)
+                alias, model = alias.strip(), model.strip()
+                if alias and model:
+                    parsed_from_str[alias] = model
+            return parsed_from_str or dict(_DEFAULT_MODEL_ALIASES)
+        msg = "provider_model_aliases must be a mapping or alias=model list"
         raise ValueError(msg)
 
 
