@@ -54,9 +54,7 @@ TRUST_LINE = (
 REPAIR_COMPLETE_LINE = (
     "Return the full corrected JSON object matching the schema; do not return a patch or diff."
 )
-FORBID_LINE = (
-    "Output must forbid extra fields; respect string lengths, enums, and decimal scales."
-)
+FORBID_LINE = "Output must forbid extra fields; respect string lengths, enums, and decimal scales."
 
 
 def policy_for(name: str, version: str) -> MappingProxyType[str, str]:

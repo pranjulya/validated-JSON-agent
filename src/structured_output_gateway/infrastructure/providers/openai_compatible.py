@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -16,7 +15,6 @@ from openai import (
     RateLimitError,
 )
 
-from structured_output_gateway.domain.schema_projection import GATEWAY_SCHEMA_NAME_KEY
 from structured_output_gateway.ports.provider import (
     ProviderError,
     ProviderErrorKind,
@@ -171,6 +169,7 @@ class OpenAICompatibleProvider:
         if remaining <= 0:
             return ProviderError(ProviderErrorKind.timeout, detail="deadline_exceeded")
         schema = cast(dict[str, Any], thaw_json_value(request.json_schema))
+        messages = [dict(m) for m in request.messages]
         kwargs: dict[str, Any] = {
             "model": model,
             "temperature": 0,
