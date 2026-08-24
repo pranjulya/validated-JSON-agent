@@ -1686,11 +1686,68 @@ Keep `ValidationIssue` in domain. Do not put it under `api/` or reuse FastAPI/`R
 **Learn:** application orchestration versus domain/infrastructure logic.  
 **Verify:** all three schemas succeed through fakes; counters and state transitions are exact.
 
+<!-- Added by Grok (2026-08-24): Phase 8 was three lines. Executable plan: Implementation/Phase 8 implementation.md. Does not change retry limits, schema semantics, or public HTTP. -->
+
+**Grok review (2026-08-24).** The original Phase 8 goal is correct, but it does not lock the order of RECEIVED-before-spend, what happens when `RetryPolicy.decide` returns retry/repair **before those loops exist**, or whether persist-after-success is in this phase. Without those, an implementer will steal Phase 9 sleep, Phase 10 repair, or Phase 11 HTTP. Depends on Phases 4–7; do not stub them inside the orchestrator.
+
+#### Phase 8 in scope *(added by Grok, 2026-08-24)*
+
+- `StructuredGenerationService.generate(command) -> GenerationResult | Failure` in `application/structured_generation.py`.
+- One logical attempt. Happy-path metadata: `logical_attempts=1`, `provider_calls=1`, `validation_retries=0`, `provider_retries=0`, `repaired=false`.
+- Resolve schema once; unknown/disabled fail before prompt and provider (FR-004).
+- Write `RECEIVED` before the provider call; fail closed on that write (A-02 / FR-025).
+- After a trusted model, `complete_success` up to three times with **no sleep**; if it still fails, `PERSISTENCE_ERROR` and **do not return** the payload.
+- Classify every failure and call `RetryPolicy.decide` for the record — then **stop**. Do not execute `provider_retry` or `validation_repair`.
+- Tests use fakes at owned ports (provider, prompt builder, repository, clock, ids, telemetry) plus the real Phase 7 pipeline for the three schema-success fixtures.
+
+#### Phase 8 out of scope *(added by Grok, 2026-08-24)*
+
+- Resilience wrapper, jitter, `Retry-After`, cancellation token → Phase 9.
+- Repair prompts, second logical attempt, no-progress hash, 8 KiB cap → Phase 10.
+- POST `/v1/generations` → Phase 11. The route stays 404.
+- PostgreSQL / Alembic → Phase 12. Repository is a port + test fake.
+- Returning `PROVIDER_RETRY_EXHAUSTED` / `VALIDATION_RETRY_EXHAUSTED` after a single attempt (those codes require a loop that actually retried).
+
+#### Phase 8 contracts *(added by Grok, 2026-08-24)*
+
+1. Canonical `data` comes from the validated Pydantic instance, never the provider mapping.
+2. Orchestrator has no schema-name `if/elif`, no SDK, no SQL, no FastAPI types.
+3. Repository events are metadata-only (no raw input/output/email).
+4. Refusal/policy is not disguised as validation.
+
 ### Phase 9 — Provider Resilience
 
 **Build:** transient retry wrapper, full jitter, 60-second deadline/cancellation, total call budget.  
 **Learn:** retry safety, backoff, amplification.  
 **Verify:** fake clock tests prove limits; non-retryable failures call provider once; deadline beats remaining retry counts.
+
+<!-- Added by Grok (2026-08-24): Phase 9 expansion. Executable plan: Implementation/Phase 9 implementation.md. Backoff numbers were unspecified; locking them is implementation, not a product-limit change. -->
+
+**Grok review (2026-08-24).** Phase 9 is the **provider retry domain only** (§13.1). The original text names jitter, deadline, and call budget but not the jitter formula, `Retry-After` parsing, where sleep lives, or how wrapper call counts surface in Phase 8 metadata. Those gaps would duplicate retries in the orchestrator or repair invalid JSON here.
+
+#### Phase 9 in scope *(added by Grok, 2026-08-24)*
+
+- `infrastructure/providers/resilience.py`: wrapper around inner `LLMProvider`.
+- Retry only `rate_limit` / `timeout` / `unavailable`. Classify via `FailureClassifier`; `RetryPolicy.decide` remains **pure** (no sleep).
+- Exponential **full jitter**: `uniform(0, min(8.0, 0.25 * 2**retry_index))` seconds; `retry_index` starts at 0. Integer-second `Retry-After` replaces jitter only when it fits the remaining deadline.
+- Fake clock, fake RNG, injected `Sleeper`. Unit tests must not `time.sleep` for backoff.
+- Deadline and total `provider_calls_remaining` beat remaining retry counts. Cancellation: no further inner calls; **do not** add a `CANCELLED` failure code.
+- Exhaustion: `PROVIDER_RETRY_EXHAUSTED` with `cause_code` set to the last concrete provider code.
+
+#### Phase 9 out of scope *(added by Grok, 2026-08-24)*
+
+- Re-calling the provider because JSON/schema/business failed → Phase 10.
+- POST `/v1/generations` → Phase 11.
+- OpenAI SDK / HTTPX → Phase 6.
+- HTTP-date `Retry-After` (integer seconds only in V1).
+- Moving sleep into `domain/policies.py`.
+
+#### Phase 9 contracts *(added by Grok, 2026-08-24)*
+
+1. Max **2 provider retries per transient streak** (3 inner calls) unless remaining total call budget is smaller (cap 5 for a full request).
+2. Same `ProviderRequest` on every inner retry (same messages, same provider schema).
+3. Orchestrator metadata `provider_calls` / `provider_retries` equal **inner** counts; `logical_attempts` stays 1.
+4. Auth error whose message contains `"timeout"` is **not** retried.
 
 ### Phase 10 — Validation Repair
 
@@ -1698,11 +1755,68 @@ Keep `ValidationIssue` in domain. Do not put it under `api/` or reuse FastAPI/`R
 **Learn:** corrective prompting, bounded cost, retry-domain separation.  
 **Verify:** parse/schema/business repair scenarios; repeated signature stops early; total calls never exceed budget.
 
+<!-- Added by Grok (2026-08-24): Phase 10 was three lines. Executable plan: Implementation/Phase 10 implementation.md. Does not change repair counts, call budget, or schema semantics. -->
+
+**Grok review (2026-08-24).** The original Phase 10 goal is correct, but it does not lock when to emit `VALIDATION_RETRY_EXHAUSTED` versus keeping the concrete parse/schema/business code, whether truncation affects the no-progress hash, or that provider retries must stay in the Phase 9 wrapper. Without those, an implementer will `while invalid`, hash truncated prompts, or repair refusals.
+
+#### Phase 10 in scope *(added by Grok, 2026-08-24)*
+
+- Orchestrator executes `RetryAction.validation_repair` (Phase 8 only called `decide` and stopped).
+- At most two repairs / three logical attempts. Each repair is a new logical attempt via `PromptBuilder.repair` (Phase 5 port — do not inline templates).
+- A-10 signature: SHA-256 of uncapped canonical JSON (or raw parse payload if JSON did not parse) plus the sorted unique issue-code set. Repeated signature stops even if repairs remain.
+- Prior output placed in the repair prompt is capped at **8192** UTF-8 bytes (configurable, hard bound below 100 KiB). Truncation does not change the hash.
+- Repair issues capped at 20, path-then-code. No stack traces, source text, or provider bodies.
+- Tests: parse / schema / business repair-to-success; identical invalid output; call budget and deadline beat remaining repairs.
+
+#### Phase 10 out of scope *(added by Grok, 2026-08-24)*
+
+- POST `/v1/generations` → Phase 11.
+- A second prompt-builder implementation (Phase 5).
+- Re-implementing provider jitter inside the repair `for` loop (Phase 9).
+- New codes (`NO_PROGRESS`, `CANCELLED`). No-progress terminals use `VALIDATION_RETRY_EXHAUSTED` + `cause_code`.
+- Returning exhausted when **no** repair ran (deadline / call budget / non-repairable): keep the concrete failure.
+
+#### Phase 10 contracts *(added by Grok, 2026-08-24)*
+
+1. Do not repair refusals, policy, provider auth, unknown/disabled schemas, persist errors, or all-non-repairable business issues.
+2. `repaired=true` only on success with `validation_retries >= 1`. `logical_attempts` counts output attempts, not inner provider retries.
+3. Earliest exhausted bound wins: deadline and the 5-call cap stop even if repairs remain.
+4. Failure.issues stay on the exhausted object so Phase 11 can map public `details`.
+
 ### Phase 11 — Generation API
 
 **Build:** POST endpoint, static API-key auth, per-process limits, stable errors (max 20 details), response metadata.  
 **Learn:** transport/domain separation and HTTP semantics.  
 **Verify:** OpenAPI and API contract tests cover every terminal category.
+
+<!-- Added by Grok (2026-08-24): Phase 11 expansion. Executable plan: Implementation/Phase 11 implementation.md. Rate/concurrency numeric defaults were unspecified; locking them is implementation, not a new product limiter store. -->
+
+**Grok review (2026-08-24).** Phase 11 is the HTTP adapter for Phases 8–10. The original text names auth, limits, and envelopes but not body `extra=forbid`, alias policy, FastAPI's default `detail` leak, whether `Idempotency-Key` is honored early, or limiter defaults. Phase 15 still owns production hardening and the multi-instance limiter write-up; this phase ships the first in-process limiter so FR-022 is not vacant.
+
+#### Phase 11 in scope *(added by Grok, 2026-08-24)*
+
+- `POST /v1/generations` thin route: HTTP ↔ `GenerationCommand` / `GenerationOutcome`. No retry logic in the handler.
+- Static bearer auth already on `/v1/*` (A-05). Success body §14.2; errors §14.3 with `details` `{code, path}` only, cap 20.
+- Request DTO `extra="forbid"`; `input` non-empty after trim; `provider`/`model` exactly `"default"`.
+- Input UTF-8 > 100 KiB → 413 `PAYLOAD_TOO_LARGE` before the orchestrator.
+- Per-process rate (default 60/min per key) and concurrency (default 8 per key). Both 429 `RATE_LIMITED_BY_GATEWAY`, `retryable: true`. No Redis (A-06).
+- `RequestValidationError` remapped to the catalog envelope (no FastAPI `detail` array).
+- OpenAPI/contract tests for every **reachable** terminal code.
+
+#### Phase 11 out of scope *(added by Grok, 2026-08-24)*
+
+- `Idempotency-Key` replay / AES-GCM / `IDEMPOTENCY_CONFLICT` → Phase 13. Header ignored; duplicate POSTs generate twice.
+- PostgreSQL → Phase 12. Keep the repository port + test fake.
+- Per-client schema allowlist / `FORBIDDEN` → default all callable schemas.
+- Prometheus/OTel exporters → Phase 14.
+- Production key hardening and multi-instance limiter documentation → Phase 15.
+
+#### Phase 11 contracts *(added by Grok, 2026-08-24)*
+
+1. Route does not import SDKs or contain schema-name branches. `X-Request-ID` equals JSON `request_id`.
+2. Persist-fail-closed after a trusted model → 503 `PERSISTENCE_ERROR` with **no** `data`.
+3. `INTERNAL_ERROR` public message is a catalog constant; never `str(exc)`.
+4. Limiter map is keyed by a hash of the API key, not the raw secret. Unauthenticated traffic uses a separate `"unauthenticated"` bucket.
 
 ### Phase 12 — Persistence and Migrations
 
