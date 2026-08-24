@@ -4,7 +4,7 @@ import json
 from collections.abc import Mapping
 from typing import Any, cast
 
-from structured_output_gateway.ports.provider import ProviderSuccess
+from structured_output_gateway.ports.provider import ProviderSuccess, thaw_json_value
 
 _MAX_REASON = 128
 
@@ -19,14 +19,6 @@ class ParseFailed(Exception):
 
 def _reject_constant(_value: str) -> None:
     raise ParseFailed(reason="non_finite_number")
-
-
-def _jsonable(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {str(key): _jsonable(item) for key, item in value.items()}
-    if isinstance(value, tuple):
-        return [_jsonable(item) for item in value]
-    return value
 
 
 def _loads_object(text: str) -> dict[str, Any]:
@@ -52,11 +44,15 @@ class ResponseParser:
             if not isinstance(success.payload, Mapping):
                 raise ParseFailed(reason="payload_not_object")
             try:
-                dumped = json.dumps(_jsonable(success.payload), allow_nan=False)
+                dumped = json.dumps(thaw_json_value(success.payload), allow_nan=False)
             except (TypeError, ValueError):
                 raise ParseFailed(reason="payload_not_json") from None
             return _loads_object(dumped)
         text = success.text
-        if text is None or text.strip() == "":
+        if text is None:
+            raise ParseFailed(reason="empty_output")
+        if not isinstance(text, str):
+            raise ParseFailed(reason="text_not_string")
+        if text.strip() == "":
             raise ParseFailed(reason="empty_output")
         return _loads_object(text)

@@ -70,6 +70,23 @@ def test_payload_datetime_is_not_json() -> None:
         ResponseParser.parse(_success(payload={"when": date(2026, 8, 24)}))
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"items": (1, 2)},
+        {1: "value"},
+    ],
+)
+def test_payload_non_json_containers_are_rejected(payload: object) -> None:
+    with pytest.raises(ParseFailed, match="payload_not_json"):
+        ResponseParser.parse(_success(payload=payload))
+
+
+def test_text_must_be_a_string() -> None:
+    with pytest.raises(ParseFailed, match="text_not_string"):
+        ResponseParser.parse(_success(text=b"{}"))
+
+
 def test_refused_success_is_programmer_error() -> None:
     with pytest.raises(ValueError, match="refused"):
         ResponseParser.parse(_success(refused=True, text="{}"))
