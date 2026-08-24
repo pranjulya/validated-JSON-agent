@@ -113,6 +113,46 @@ def create_generation(
             return response
 
     try:
+        from datetime import UTC, datetime
+
+        from structured_output_gateway.ports.repository import (
+            PersistenceFailed,
+            RequestMetadata,
+        )
+
+        repo = getattr(request.app.state, "generation_repository", None)
+        hmac_key = getattr(request.app.state, "input_hmac_key", None)
+        if repo is not None:
+            try:
+                fingerprint = None
+                if hmac_key is not None:
+                    from structured_output_gateway.ports.repository import input_fingerprint
+
+                    fingerprint = input_fingerprint(key=hmac_key, source=body.input)
+                from structured_output_gateway.api.auth import client_id_from_token
+
+                client_id = client_id_from_token(token or "unauthenticated")
+                repo.record_request(
+                    RequestMetadata(
+                        request_id=rid,
+                        schema_name=body.schema_name,
+                        schema_version=body.schema_version,
+                        received_at=datetime.now(tz=UTC),
+                        input_bytes=len(body.input.encode("utf-8")),
+                        client_id=client_id,
+                        provider_alias=body.provider,
+                        model_alias=body.model,
+                        input_fingerprint=fingerprint,
+                    )
+                )
+            except PersistenceFailed as exc:
+                from structured_output_gateway.domain.classifier import FailureClassifier
+
+                failure = FailureClassifier.classify(exc)
+                response = build_error_response(request=request, failure=failure)
+                response.headers["X-Correlation-ID"] = corr
+                return response
+
         service = getattr(request.app.state, "generation_service", None)
         if service is None:
             failure = Failure.from_code(FailureCode.INTERNAL_ERROR)
@@ -134,6 +174,22 @@ def create_generation(
             from structured_output_gateway.domain.classifier import FailureClassifier
 
             failure = FailureClassifier.classify(exc)
+            if repo is not None:
+                try:
+                    from structured_output_gateway.ports.repository import FailureMetadata
+
+                    repo.complete_failure(
+                        FailureMetadata(
+                            request_id=rid,
+                            completed_at=datetime.now(tz=UTC),
+                            code=failure.code,
+                            cause_code=failure.cause_code,
+                            logical_attempts=1,
+                            provider_calls=0,
+                        )
+                    )
+                except PersistenceFailed as pexc:
+                    failure = FailureClassifier.classify(pexc)
             response = build_error_response(request=request, failure=failure)
             response.headers["X-Correlation-ID"] = corr
             return response
@@ -143,6 +199,31 @@ def create_generation(
         )
 
         if isinstance(outcome, GenerationResult):
+            if repo is not None:
+                last_exc: Exception | None = None
+                for _ in range(3):
+                    try:
+                        from structured_output_gateway.ports.repository import SuccessMetadata
+
+                        repo.complete_success(
+                            SuccessMetadata(
+                                request_id=rid,
+                                completed_at=datetime.now(tz=UTC),
+                                logical_attempts=outcome.attempts,
+                                provider_calls=outcome.provider_calls,
+                            )
+                        )
+                        last_exc = None
+                        break
+                    except PersistenceFailed as exc:
+                        last_exc = exc
+                if last_exc is not None:
+                    from structured_output_gateway.domain.classifier import FailureClassifier
+
+                    failure = FailureClassifier.classify(last_exc)
+                    response = build_error_response(request=request, failure=failure)
+                    response.headers["X-Correlation-ID"] = corr
+                    return response
             try:
                 data = json.loads(outcome.canonical_json)
             except (json.JSONDecodeError, ValueError):
@@ -167,6 +248,24 @@ def create_generation(
             return response
 
         failure = outcome.failure
+        if repo is not None:
+            try:
+                from structured_output_gateway.ports.repository import FailureMetadata
+
+                repo.complete_failure(
+                    FailureMetadata(
+                        request_id=rid,
+                        completed_at=datetime.now(tz=UTC),
+                        code=failure.code,
+                        cause_code=failure.cause_code,
+                        logical_attempts=getattr(outcome, "attempts", 1),
+                        provider_calls=getattr(outcome, "provider_calls", 0),
+                    )
+                )
+            except PersistenceFailed as pexc:
+                from structured_output_gateway.domain.classifier import FailureClassifier
+
+                failure = FailureClassifier.classify(pexc)
         response = build_error_response(request=request, failure=failure)
         response.headers["X-Correlation-ID"] = corr
         return response

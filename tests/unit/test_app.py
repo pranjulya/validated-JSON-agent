@@ -17,7 +17,15 @@ def test_create_app_uses_settings_title() -> None:
 
 
 def test_production_hides_docs() -> None:
-    app = create_app(Settings(environment="production", api_keys=("k",), _env_file=None))
+    app = create_app(
+        Settings(
+            environment="production",
+            api_keys=("k",),
+            _env_file=None,
+            database_url="postgresql+psycopg://user:pass@localhost/db",
+            input_hmac_key="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        )
+    )
     client = TestClient(app)
     assert client.get("/docs").status_code == 404
     assert client.get("/redoc").status_code == 404

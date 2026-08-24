@@ -23,6 +23,16 @@ def create_app(
     if not resolved.api_keys:
         msg = "GATEWAY_API_KEYS must not be empty"
         raise ValueError(msg)
+    if resolved.environment == "production":
+        if not resolved.database_url:
+            msg = "GATEWAY_DATABASE_URL must be set in production"
+            raise ValueError(msg)
+        if not resolved.input_hmac_key:
+            msg = "GATEWAY_INPUT_HMAC_KEY must be set in production"
+            raise ValueError(msg)
+        from structured_output_gateway.api.auth import verify_hmac_key as _verify_hmac_key
+
+        _verify_hmac_key(resolved.input_hmac_key)
     resolved_registry = registry if registry is not None else build_default_registry()
     docs_enabled = resolved.environment != "production"
     app = FastAPI(
@@ -34,7 +44,35 @@ def create_app(
     )
     app.state.settings = resolved
     app.state.registry = resolved_registry
-    app.state.generation_service = generation_service
+    if generation_service is not None:
+        app.state.generation_service = generation_service
+    elif resolved.database_url:
+        from structured_output_gateway.api.auth import verify_hmac_key as _verify_hmac_key2
+        from structured_output_gateway.infrastructure.persistence.repository import (
+            PostgresGenerationRepository,
+        )
+        from structured_output_gateway.infrastructure.persistence.session import (
+            create_engine_from_url,
+            create_session_factory,
+        )
+
+        _verify_hmac_key2(resolved.input_hmac_key)
+        engine = create_engine_from_url(
+            resolved.database_url,
+            pool_size=resolved.db_pool_size,
+            max_overflow=resolved.db_max_overflow,
+            pool_timeout=resolved.db_pool_timeout,
+        )
+        session_factory = create_session_factory(engine)
+        app.state.engine = engine
+        app.state.session_factory = session_factory
+        app.state.generation_repository = PostgresGenerationRepository(session_factory)
+        hmac_key = _verify_hmac_key2(resolved.input_hmac_key)
+        app.state.input_hmac_key = hmac_key
+    else:
+        app.state.generation_service = generation_service
+        app.state.generation_repository = None
+        app.state.input_hmac_key = None
     app.state.rate_limiter = RateLimiter(per_minute=resolved.rate_limit_per_minute)
     app.state.concurrency_limiter = ConcurrencyLimiter(max_concurrency=resolved.max_concurrency)
     install_error_handlers(app)

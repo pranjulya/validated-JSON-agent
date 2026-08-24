@@ -9,12 +9,15 @@ description = "Reusable gateway that returns schema-valid JSON or a controlled f
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+  "alembic>=1.13",
   "email-validator>=2.2,<3",
   "fastapi>=0.115,<1",
   "openai>=1.40,<2",
-  "uvicorn[standard]>=0.32,<1",
+  "psycopg[binary]>=3.2",
   "pydantic>=2.9,<3",
   "pydantic-settings>=2.6,<3",
+  "sqlalchemy>=2.0,<3",
+  "uvicorn[standard]>=0.32,<1",
 ]
 
 [project.optional-dependencies]
@@ -32,6 +35,7 @@ packages = ["src/structured_output_gateway"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+markers = ["postgres: tests requiring PostgreSQL via DATABASE_URL"]
 
 [tool.ruff]
 target-version = "py312"

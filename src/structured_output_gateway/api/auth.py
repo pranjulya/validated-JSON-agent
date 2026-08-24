@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import hmac
 import uuid
 from typing import Any
@@ -9,6 +11,18 @@ from fastapi.responses import JSONResponse
 
 from structured_output_gateway.api.errors import build_error_response
 from structured_output_gateway.domain.failures import Failure, FailureCode
+
+
+def client_id_from_token(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def verify_hmac_key(key_b64: str) -> bytes:
+    raw = base64.b64decode(key_b64, validate=True)
+    if len(raw) < 32:
+        msg = "GATEWAY_INPUT_HMAC_KEY must decode to at least 32 bytes"
+        raise ValueError(msg)
+    return raw
 
 
 def _request_id(request: Request) -> str:

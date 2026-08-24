@@ -40,7 +40,16 @@ class Settings(BaseSettings):
     repair_prior_output_max_bytes: int = Field(default=8192, ge=1, le=65535)
     rate_limit_per_minute: int = Field(default=60, ge=1)
     max_concurrency: int = Field(default=8, ge=1)
-    max_input_bytes: int = Field(default=102400, ge=1, description="Max UTF-8 bytes for generation input")
+    max_input_bytes: int = Field(
+        default=102400, ge=1, description="Max UTF-8 bytes for generation input"
+    )
+    database_url: str = Field(default="", validation_alias="GATEWAY_DATABASE_URL")
+    input_hmac_key: str = Field(default="", validation_alias="GATEWAY_INPUT_HMAC_KEY")
+    db_pool_size: int = Field(default=5, ge=1)
+    db_max_overflow: int = Field(default=5, ge=0)
+    db_pool_timeout: int = Field(default=5, ge=1)
+    request_retention_days: int = Field(default=30, ge=1)
+    attempt_retention_days: int = Field(default=30, ge=1)
 
     @field_validator("api_keys", mode="before")
     @classmethod

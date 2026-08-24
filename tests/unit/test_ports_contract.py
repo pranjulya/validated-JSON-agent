@@ -53,11 +53,17 @@ class FakeRepository:
     def record_attempt(self, metadata: AttemptMetadata) -> None:
         self.records.append(metadata)
 
+    def record_validation_issues(self, issues) -> None:  # type: ignore[no-untyped-def]
+        self.records.append(issues)
+
     def complete_success(self, metadata: SuccessMetadata) -> None:
         self.records.append(metadata)
 
     def complete_failure(self, metadata: FailureMetadata) -> None:
         self.records.append(metadata)
+
+    def ping(self) -> None:
+        return None
 
 
 class FailingRepository(FakeRepository):
