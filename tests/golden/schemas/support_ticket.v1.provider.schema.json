@@ -8,7 +8,6 @@
         "security",
         "other"
       ],
-      "title": "TicketCategory",
       "type": "string"
     },
     "TicketPriority": {
@@ -18,7 +17,6 @@
         "high",
         "urgent"
       ],
-      "title": "TicketPriority",
       "type": "string"
     }
   },
@@ -29,18 +27,12 @@
       "$ref": "#/$defs/TicketCategory"
     },
     "description": {
-      "maxLength": 4000,
-      "minLength": 10,
-      "title": "Description",
       "type": "string"
     },
     "priority": {
       "$ref": "#/$defs/TicketPriority"
     },
     "title": {
-      "maxLength": 200,
-      "minLength": 5,
-      "title": "Title",
       "type": "string"
     }
   },
@@ -50,6 +42,5 @@
     "priority",
     "description"
   ],
-  "title": "SupportTicketV1",
   "type": "object"
 }

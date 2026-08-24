@@ -4,7 +4,10 @@ import pathlib
 
 import pytest
 
-from structured_output_gateway.domain.schema_projection import SchemaProjector
+from structured_output_gateway.domain.schema_projection import (
+    OPENAI_STRUCTURED_OUTPUT_STRICT,
+    SchemaProjector,
+)
 from structured_output_gateway.domain.schemas.customer_profile_v1 import CustomerProfileV1
 from structured_output_gateway.domain.schemas.invoice_extraction_v1 import InvoiceExtractionV1
 from structured_output_gateway.domain.schemas.support_ticket_v1 import SupportTicketV1
@@ -48,19 +51,31 @@ def test_snapshot_matches_golden(name: str) -> None:
     )
 
 
+def _dump_provider(model_cls: type) -> str:
+    schema = SchemaProjector.provider_schema(model_cls, capability=OPENAI_STRUCTURED_OUTPUT_STRICT)
+    return json.dumps(schema, indent=2, sort_keys=True) + "\n"
+
+
 @pytest.mark.parametrize("name", list(MODELS.keys()))
-def test_provider_projection_matches_public_schema_without_sharing_objects(name: str) -> None:
+def test_provider_projection_matches_provider_golden_and_differs_from_public(name: str) -> None:
     model_cls = MODELS[name]
     public = SchemaProjector.public_schema(model_cls)
-    provider = SchemaProjector.provider_schema(model_cls)
+    provider = SchemaProjector.provider_schema(
+        model_cls, capability=OPENAI_STRUCTURED_OUTPUT_STRICT
+    )
+    provider_path = _provider_golden_path(name)
+    dumped = _dump_provider(model_cls)
+
+    if os.environ.get("GOLDEN_UPDATE") == "1":
+        provider_path.parent.mkdir(parents=True, exist_ok=True)
+        provider_path.write_text(dumped)
+        return
 
     assert public == model_cls.model_json_schema()
-    assert provider == public
+    assert provider != public
     assert provider is not public
-    assert (
-        json.dumps(provider, indent=2, sort_keys=True) + "\n"
-        == _provider_golden_path(name).read_text()
-    )
+    assert provider_path.exists(), f"golden file missing: {provider_path}"
+    assert dumped == provider_path.read_text()
 
 
 @pytest.mark.parametrize("name", list(MODELS.keys()))

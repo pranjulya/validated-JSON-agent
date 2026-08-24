@@ -63,3 +63,8 @@ def test_api_keys_parsing_trims_and_drops_empty() -> None:
 
 def test_no_generation_route_yet(client: TestClient) -> None:
     assert client.post("/v1/generations", json={}).status_code == 404
+
+
+def test_create_app_without_openai_key() -> None:
+    app = create_app(Settings(api_keys=("k",), environment="test", _env_file=None))
+    assert getattr(app.state, "registry", None) is not None

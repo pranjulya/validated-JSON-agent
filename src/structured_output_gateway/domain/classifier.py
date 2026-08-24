@@ -7,22 +7,30 @@ from structured_output_gateway.domain.failures import (
     FailureCode,
     RetryDomain,
 )
+from structured_output_gateway.domain.parsing import ParseFailed
 from structured_output_gateway.domain.registry import SchemaNotFound, SchemaVersionDisabled
 from structured_output_gateway.domain.validation import ValidationIssue
 from structured_output_gateway.ports.provider import ProviderError, ProviderErrorKind
 
+__all__ = [
+    "AuthFailed",
+    "BusinessInvalid",
+    "DeadlineExceeded",
+    "ExhaustedFailure",
+    "FailureClassifier",
+    "ParseFailed",
+    "PersistenceFailed",
+    "SchemaInvalid",
+]
 
-class ParseFailed(Exception):
-    pass
 
-
-@dataclass(frozen=True, slots=True)
-class SchemaInvalid:
+@dataclass(frozen=True)
+class SchemaInvalid(Exception):
     issues: tuple[ValidationIssue, ...] = ()
 
 
-@dataclass(frozen=True, slots=True)
-class BusinessInvalid:
+@dataclass(frozen=True)
+class BusinessInvalid(Exception):
     issues: tuple[ValidationIssue, ...]
 
 

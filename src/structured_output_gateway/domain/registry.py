@@ -9,7 +9,10 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from structured_output_gateway.domain.schema_projection import SchemaProjector
+from structured_output_gateway.domain.schema_projection import (
+    OPENAI_STRUCTURED_OUTPUT_STRICT,
+    SchemaProjector,
+)
 from structured_output_gateway.domain.schemas.customer_profile_v1 import CustomerProfileV1
 from structured_output_gateway.domain.schemas.invoice_extraction_v1 import InvoiceExtractionV1
 from structured_output_gateway.domain.schemas.support_ticket_v1 import SupportTicketV1
@@ -218,7 +221,10 @@ class RegistryBuilder:
             raise RegistryBuildError("model_type must have extra=forbid")
         try:
             public_schema: Mapping[str, Any] = SchemaProjector.public_schema(model_type)
-            provider_schema: Mapping[str, Any] = SchemaProjector.provider_schema(model_type)
+            provider_schema: Mapping[str, Any] = SchemaProjector.provider_schema(
+                model_type,
+                capability=OPENAI_STRUCTURED_OUTPUT_STRICT,
+            )
         except Exception as exc:
             raise RegistryBuildError(f"projector failed for {key}: {exc}") from exc
         prompt_policy = PromptPolicy(schema_key=key)

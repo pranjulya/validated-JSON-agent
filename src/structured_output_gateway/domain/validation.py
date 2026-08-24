@@ -45,14 +45,16 @@ FORBIDDEN_V1_CODES = frozenset(
 
 @dataclass(frozen=True, slots=True)
 class ValidationIssue:
-    code: IssueCode
+    code: str
     path: str
     message: str
     repairable: bool
 
     def __post_init__(self) -> None:
-        if self.code not in _ALLOWED_ISSUE_CODES:
-            msg = f"issue code {self.code!r} is not in the allowlist"
+        if not self.code:
+            raise ValueError("issue code must be non-empty")
+        if self.code in FORBIDDEN_V1_CODES:
+            msg = f"issue code {self.code!r} is not allowed"
             raise ValueError(msg)
         if len(self.message) > MAX_ISSUE_MESSAGE_LENGTH:
             msg = f"issue message must be at most {MAX_ISSUE_MESSAGE_LENGTH} characters"
@@ -66,6 +68,9 @@ def make_issue(
     message: str,
     repairable: bool = True,
 ) -> ValidationIssue:
+    if code not in _ALLOWED_ISSUE_CODES:
+        msg = f"issue code {code!r} is not in the allowlist"
+        raise ValueError(msg)
     return ValidationIssue(
         code=code,
         path=path,
