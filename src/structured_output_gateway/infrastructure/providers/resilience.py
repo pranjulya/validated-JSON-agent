@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import math
+from datetime import timedelta
+
 from structured_output_gateway.domain.classifier import FailureClassifier
 from structured_output_gateway.domain.failures import Failure, FailureCode, RetryDomain
 from structured_output_gateway.domain.policies import RetryAction, RetryBudget, RetryPolicy
 from structured_output_gateway.ports.provider import (
     LLMProvider,
+    ProviderError,
+    ProviderErrorKind,
     ProviderRequest,
     ProviderSuccess,
     ResilientOutcome,
@@ -43,10 +48,25 @@ class ResilientLLMProvider:
         current_budget = budget
         provider_calls = 0
         provider_retries = 0
+        last_error: ProviderError | None = None
         while True:
-            current_budget = current_budget.with_provider_call(is_retry=provider_calls > 0)
+            if self._clock.now() >= current_budget.deadline:
+                return ResilientOutcome(
+                    result=last_error
+                    or ProviderError(
+                        ProviderErrorKind.timeout,
+                        detail="deadline_exceeded",
+                    ),
+                    provider_calls=provider_calls,
+                    provider_retries=provider_retries,
+                    terminal_failure=Failure.from_code(FailureCode.DEADLINE_EXCEEDED),
+                )
+            is_retry = provider_calls > 0
+            current_budget = current_budget.with_provider_call(is_retry=is_retry)
             result = self._provider.generate(request)
             provider_calls += 1
+            if is_retry:
+                provider_retries += 1
             if isinstance(result, ProviderSuccess):
                 return ResilientOutcome(
                     result=result,
@@ -54,8 +74,17 @@ class ResilientLLMProvider:
                     provider_retries=provider_retries,
                 )
 
+            last_error = result
             failure = FailureClassifier.classify(result)
-            action = RetryPolicy.decide(failure, current_budget, self._clock.now())
+            decision_time = self._clock.now()
+            action = RetryPolicy.decide(failure, current_budget, decision_time)
+            if decision_time >= current_budget.deadline:
+                return ResilientOutcome(
+                    result=result,
+                    provider_calls=provider_calls,
+                    provider_retries=provider_retries,
+                    terminal_failure=Failure.from_code(FailureCode.DEADLINE_EXCEEDED),
+                )
             if (
                 action is not RetryAction.provider_retry
                 or provider_retries >= MAX_PROVIDER_RETRIES_PER_STREAK
@@ -77,6 +106,19 @@ class ResilientLLMProvider:
                     terminal_failure=terminal_failure,
                 )
 
+            sleep_time = self._clock.now()
             maximum_delay = min(CAP_DELAY_SECONDS, BASE_DELAY_SECONDS * (2**provider_retries))
-            self._sleeper.sleep(self._random.uniform(0.0, maximum_delay))
-            provider_retries += 1
+            retry_after = result.retry_after_seconds
+            delay = (
+                retry_after
+                if retry_after is not None and math.isfinite(retry_after) and retry_after >= 0
+                else self._random.uniform(0.0, maximum_delay)
+            )
+            if sleep_time + timedelta(seconds=delay) >= current_budget.deadline:
+                return ResilientOutcome(
+                    result=result,
+                    provider_calls=provider_calls,
+                    provider_retries=provider_retries,
+                    terminal_failure=Failure.from_code(FailureCode.DEADLINE_EXCEEDED),
+                )
+            self._sleeper.sleep(delay)

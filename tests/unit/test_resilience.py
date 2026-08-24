@@ -51,6 +51,12 @@ class _FakeSleeper(Sleeper):
         self._clock.advance(seconds)
 
 
+class _OversleepingFakeSleeper(_FakeSleeper):
+    def sleep(self, seconds: float) -> None:
+        self.delays.append(seconds)
+        self._clock.advance(seconds + 1.0)
+
+
 class _ScriptedRandom(RandomSource):
     def __init__(self, choices: list[str]) -> None:
         self._choices = choices
@@ -288,3 +294,157 @@ def test_resilient_provider_preserves_first_transient_failure_with_zero_retry_bu
     assert outcome.terminal_failure.cause_code is None
     assert len(provider.calls) == 1
     assert sleeper.delays == []
+
+
+@pytest.mark.parametrize("now", [T0, T0 + timedelta(seconds=1)])
+def test_resilient_provider_does_not_call_at_or_after_deadline(now: datetime) -> None:
+    provider = _CountingProvider(_success())
+    clock = _FakeClock(now)
+    sleeper = _FakeSleeper(clock)
+    random = _ScriptedRandom([])
+    budget = RetryBudget(deadline=T0)
+
+    outcome = ResilientLLMProvider(provider, clock=clock, sleeper=sleeper, random=random).generate(
+        _request(), budget
+    )
+
+    assert isinstance(outcome.result, ProviderError)
+    assert outcome.result.kind is ProviderErrorKind.timeout
+    assert outcome.provider_calls == 0
+    assert outcome.provider_retries == 0
+    assert outcome.terminal_failure is not None
+    assert outcome.terminal_failure.code is FailureCode.DEADLINE_EXCEEDED
+    assert outcome.terminal_failure.cause_code is None
+    assert provider.calls == []
+    assert sleeper.delays == []
+    assert random.bounds == []
+
+
+@pytest.mark.parametrize("remaining_seconds", [0.25, 0.01])
+def test_resilient_provider_skips_jitter_that_lands_on_or_after_deadline(
+    remaining_seconds: float,
+) -> None:
+    failure = ProviderError(ProviderErrorKind.timeout)
+    provider = _CountingProvider(failure, _success())
+    deadline = T0 + timedelta(seconds=60)
+    clock = _FakeClock(deadline - timedelta(seconds=remaining_seconds))
+    sleeper = _FakeSleeper(clock)
+    random = _ScriptedRandom(["maximum"])
+    budget = RetryBudget(deadline=deadline)
+
+    outcome = ResilientLLMProvider(provider, clock=clock, sleeper=sleeper, random=random).generate(
+        _request(), budget
+    )
+
+    assert outcome.result is failure
+    assert outcome.provider_calls == 1
+    assert outcome.provider_retries == 0
+    assert outcome.terminal_failure is not None
+    assert outcome.terminal_failure.code is FailureCode.DEADLINE_EXCEEDED
+    assert outcome.terminal_failure.cause_code is None
+    assert len(provider.calls) == 1
+    assert sleeper.delays == []
+    assert random.bounds == [(0.0, 0.25)]
+
+
+def test_resilient_provider_rechecks_deadline_before_call_after_sleep() -> None:
+    failure = ProviderError(ProviderErrorKind.rate_limit, retry_after_seconds=59.0)
+    provider = _CountingProvider(failure, _success())
+    clock = _FakeClock()
+    sleeper = _OversleepingFakeSleeper(clock)
+    random = _ScriptedRandom([])
+
+    outcome = ResilientLLMProvider(provider, clock=clock, sleeper=sleeper, random=random).generate(
+        _request(), _budget()
+    )
+
+    assert outcome.result is failure
+    assert outcome.provider_calls == 1
+    assert outcome.provider_retries == 0
+    assert outcome.terminal_failure is not None
+    assert outcome.terminal_failure.code is FailureCode.DEADLINE_EXCEEDED
+    assert outcome.terminal_failure.cause_code is None
+    assert len(provider.calls) == 1
+    assert sleeper.delays == [59.0]
+    assert random.bounds == []
+
+
+@pytest.mark.parametrize("retry_after_seconds", [0.0, 1.0, 2.0])
+def test_resilient_provider_honors_retry_after_that_strictly_fits_deadline(
+    retry_after_seconds: float,
+) -> None:
+    failure = ProviderError(
+        ProviderErrorKind.rate_limit,
+        retry_after_seconds=retry_after_seconds,
+    )
+    success = _success()
+    provider = _CountingProvider(failure, success)
+    clock = _FakeClock()
+    sleeper = _FakeSleeper(clock)
+    random = _ScriptedRandom([])
+
+    outcome = ResilientLLMProvider(provider, clock=clock, sleeper=sleeper, random=random).generate(
+        _request(), _budget()
+    )
+
+    assert outcome.result is success
+    assert outcome.provider_calls == 2
+    assert outcome.provider_retries == 1
+    assert outcome.terminal_failure is None
+    assert sleeper.delays == [retry_after_seconds]
+    assert clock.now() == T0 + timedelta(seconds=retry_after_seconds)
+    assert random.bounds == []
+
+
+@pytest.mark.parametrize("retry_after_seconds", [-1.0, float("nan"), float("inf")])
+def test_resilient_provider_uses_jitter_for_invalid_retry_after(
+    retry_after_seconds: float,
+) -> None:
+    failure = ProviderError(
+        ProviderErrorKind.rate_limit,
+        retry_after_seconds=retry_after_seconds,
+    )
+    success = _success()
+    provider = _CountingProvider(failure, success)
+    clock = _FakeClock()
+    sleeper = _FakeSleeper(clock)
+    random = _ScriptedRandom(["maximum"])
+
+    outcome = ResilientLLMProvider(provider, clock=clock, sleeper=sleeper, random=random).generate(
+        _request(), _budget()
+    )
+
+    assert outcome.result is success
+    assert outcome.provider_calls == 2
+    assert outcome.provider_retries == 1
+    assert outcome.terminal_failure is None
+    assert sleeper.delays == [0.25]
+    assert random.bounds == [(0.0, 0.25)]
+
+
+@pytest.mark.parametrize("retry_after_seconds", [60.0, 100.0, 120.0])
+def test_resilient_provider_stops_when_retry_after_lands_on_or_after_deadline(
+    retry_after_seconds: float,
+) -> None:
+    failure = ProviderError(
+        ProviderErrorKind.rate_limit,
+        retry_after_seconds=retry_after_seconds,
+    )
+    provider = _CountingProvider(failure, _success())
+    clock = _FakeClock()
+    sleeper = _FakeSleeper(clock)
+    random = _ScriptedRandom([])
+
+    outcome = ResilientLLMProvider(provider, clock=clock, sleeper=sleeper, random=random).generate(
+        _request(), _budget()
+    )
+
+    assert outcome.result is failure
+    assert outcome.provider_calls == 1
+    assert outcome.provider_retries == 0
+    assert outcome.terminal_failure is not None
+    assert outcome.terminal_failure.code is FailureCode.DEADLINE_EXCEEDED
+    assert outcome.terminal_failure.cause_code is None
+    assert len(provider.calls) == 1
+    assert sleeper.delays == []
+    assert random.bounds == []
