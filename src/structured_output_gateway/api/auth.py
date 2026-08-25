@@ -53,6 +53,7 @@ async def require_api_key(
     if authorization and authorization.startswith("Bearer "):
         token = authorization[len("Bearer ") :].strip()
     if token and _is_allowed(token, api_keys):
+        request.state.api_key = token
         return
     _request_id(request)
     response = build_error_response(
@@ -60,6 +61,26 @@ async def require_api_key(
         failure=Failure.from_code(FailureCode.AUTHENTICATION_FAILED),
     )
     raise _AuthFailed(response)
+
+
+def is_schema_allowed(request: Request, schema_name: str, schema_version: str) -> bool:
+    settings = getattr(request.app.state, "settings", None)
+    allowlist = getattr(settings, "schema_allowlist", {}) if settings is not None else {}
+    if not allowlist:
+        return True
+    token = getattr(request.state, "api_key", None)
+    if not isinstance(token, str) or not token:
+        # Try to recover token from header if middleware order hid it
+        auth = request.headers.get("authorization", "")
+        if auth.startswith("Bearer "):
+            token = auth[len("Bearer ") :].strip()
+    if not isinstance(token, str) or not token:
+        return False
+    allowed = allowlist.get(token)
+    if allowed is None:
+        return False
+    key = f"{schema_name}:{schema_version}"
+    return key in set(allowed)
 
 
 class _AuthFailed(Exception):

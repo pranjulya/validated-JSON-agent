@@ -169,7 +169,7 @@ class StructuredGenerationService:
         assert isinstance(provider_outcome, ProviderSuccess)
 
         logical_attempts = 1
-        raw_prior = provider_outcome.text or (json.dumps(provider_outcome.payload) if provider_outcome.payload else "")
+        raw_prior = provider_outcome.text or (json.dumps(dict(provider_outcome.payload)) if provider_outcome.payload else "")
         last_usage: Usage | None = provider_outcome.usage
         prev_signature: str | None = None
 
@@ -285,7 +285,7 @@ class StructuredGenerationService:
                     )
 
                 assert isinstance(provider_outcome2, ProviderSuccess)
-                raw_prior = provider_outcome2.text or (json.dumps(provider_outcome2.payload) if provider_outcome2.payload else "")
+                raw_prior = provider_outcome2.text or (json.dumps(dict(provider_outcome2.payload)) if provider_outcome2.payload else "")
                 last_usage = provider_outcome2.usage
                 try:
                     result2 = run_pipeline(provider_outcome2, definition, command.input)
@@ -411,7 +411,7 @@ def _signature_material(
         raw_payload = getattr(provider_outcome, "payload", None)
         if isinstance(raw_payload, dict):
             try:
-                canonical = json.dumps(raw_payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+                canonical = json.dumps(dict(raw_payload), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
                 payload_bytes = canonical.encode("utf-8")
             except (TypeError, ValueError):
                 payload_bytes = (raw_text or "").encode("utf-8")

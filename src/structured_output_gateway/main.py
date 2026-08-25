@@ -24,7 +24,12 @@ def create_app(
     if not resolved.api_keys:
         msg = "GATEWAY_API_KEYS must not be empty"
         raise ValueError(msg)
+    _PLACEHOLDERS = {"dev-local-key", "changeme", "secret", "test", "password"}
     if resolved.environment == "production":
+        for key in resolved.api_keys:
+            if key.strip().lower() in _PLACEHOLDERS or len(key.strip()) < 16:
+                msg = "GATEWAY_API_KEYS contains placeholder or too-short key in production"
+                raise ValueError(msg)
         if not resolved.database_url:
             msg = "GATEWAY_DATABASE_URL must be set in production"
             raise ValueError(msg)
@@ -47,6 +52,7 @@ def create_app(
     app = FastAPI(
         title=resolved.app_name,
         version="0.1.0",
+        debug=False,
         docs_url="/docs" if docs_enabled else None,
         redoc_url="/redoc" if docs_enabled else None,
         openapi_url="/openapi.json" if docs_enabled else None,
@@ -156,10 +162,50 @@ def create_app(
             response = await call_next(request)
             span.set_attribute("http.status_code", response.status_code)
             # Content-free: never set input/data/body attributes
+            # Secure headers
+            response.headers.setdefault("X-Content-Type-Options", "nosniff")
+            response.headers.setdefault("X-Frame-Options", "DENY")
+            response.headers.setdefault("Referrer-Policy", "no-referrer")
+            if request.url.path.startswith("/v1/"):
+                response.headers.setdefault("Cache-Control", "no-store")
             return response
+
+    @app.exception_handler(Exception)
+    async def _unhandled(request: Request, exc: Exception) -> object:
+        from fastapi import HTTPException as _HTTPException
+
+        if isinstance(exc, _HTTPException):
+            raise exc
+        from structured_output_gateway.api.auth import _AuthFailed as _AuthFailed2
+
+        if isinstance(exc, _AuthFailed2):
+            raise exc
+        import logging as _logging
+
+        _logging.getLogger("structured_output_gateway").error("unhandled", extra={"exc_class": type(exc).__name__})
+        from structured_output_gateway.api.errors import build_error_response
+        from structured_output_gateway.domain.failures import FailureCode
+
+        return build_error_response(request=request, failure=__import__("structured_output_gateway.domain.failures", fromlist=["Failure"]).Failure.from_code(FailureCode.INTERNAL_ERROR))
 
     @app.get("/metrics", include_in_schema=False)
     def _metrics(request: Request):  # type: ignore[no-untyped-def]
+        settings = getattr(request.app.state, "settings", None)
+        is_prod = getattr(settings, "environment", "local") == "production"
+        token = getattr(settings, "metrics_token", "") if settings is not None else ""
+        if is_prod:
+            if not token:
+                from fastapi.responses import JSONResponse as _JR
+
+                return _JR(status_code=404, content={"detail": "Not Found"})
+            import hmac as _hmac
+
+            auth = request.headers.get("authorization", "")
+            presented = auth[len("Bearer ") :].strip() if auth.startswith("Bearer ") else ""
+            if not _hmac.compare_digest(presented, token):
+                from fastapi.responses import JSONResponse as _JR2
+
+                return _JR2(status_code=401, content={"error": {"code": "AUTHENTICATION_FAILED", "message": "Authentication failed.", "request_id": getattr(request.state, "request_id", ""), "retryable": False}})
         from fastapi.responses import Response as _Response
 
         from structured_output_gateway.infrastructure.observability.metrics import (

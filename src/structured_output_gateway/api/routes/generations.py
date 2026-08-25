@@ -83,6 +83,15 @@ def create_generation(
             response.headers["X-Correlation-ID"] = corr
             return response
 
+    # Schema allowlist -> 403 before provider/prompt
+    from structured_output_gateway.api.auth import is_schema_allowed as _is_allowed_schema
+
+    if not _is_allowed_schema(request, body.schema_name, body.schema_version):
+        failure = Failure.from_code(FailureCode.FORBIDDEN)
+        response = build_error_response(request=request, failure=failure)
+        response.headers["X-Correlation-ID"] = corr
+        return response
+
     settings = getattr(request.app.state, "settings", None)
     max_input_bytes = getattr(settings, "max_input_bytes", 102400) if settings is not None else 102400
 

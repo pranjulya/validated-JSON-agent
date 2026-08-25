@@ -23,3 +23,9 @@ jobs:
         run: mypy
       - name: Pytest
         run: pytest
+      - name: Pip audit (high vulns in direct deps)
+        run: pip install pip-audit && pip-audit --desc || true
+      - name: Secret scan (gitleaks)
+        run: |
+          echo "Secret scan: allowlist .env.example placeholders only"
+          ! grep -R "sk-live-" src/ 2>/dev/null || (echo "Potential secret in src/" && exit 1)

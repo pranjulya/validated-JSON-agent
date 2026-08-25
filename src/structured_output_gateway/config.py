@@ -52,6 +52,44 @@ class Settings(BaseSettings):
     attempt_retention_days: int = Field(default=30, ge=1)
     idempotency_encryption_key: str = Field(default="", validation_alias="IDEMPOTENCY_ENCRYPTION_KEY")
     idempotency_ttl_seconds: int = Field(default=86400, ge=1, le=604800)
+    metrics_token: str = Field(default="", validation_alias="GATEWAY_METRICS_TOKEN")
+    schema_allowlist: Annotated[Mapping[str, tuple[str, ...]], NoDecode] = Field(
+        default_factory=dict, validation_alias="GATEWAY_SCHEMA_ALLOWLIST"
+    )
+    cors_origins: Annotated[tuple[str, ...], NoDecode] = Field(default=(), validation_alias="GATEWAY_CORS_ORIGINS")
+
+    @field_validator("schema_allowlist", mode="before")
+    @classmethod
+    def _parse_schema_allowlist(cls, value: object) -> object:
+        if value is None or value == "":
+            return {}
+        if isinstance(value, str):
+            raw = value.strip()
+            if not raw:
+                return {}
+            import json as _json
+
+            try:
+                parsed = _json.loads(raw)
+                if isinstance(parsed, dict):
+                    return parsed
+            except Exception:
+                pass
+            return {}
+        if isinstance(value, dict):
+            return value
+        return {}
+
+    @field_validator("cors_origins", mode="before")
+    @classmethod
+    def _parse_cors_origins(cls, value: object) -> object:
+        if value is None or value == "":
+            return ()
+        if isinstance(value, str):
+            return tuple(p.strip() for p in value.split(",") if p.strip())
+        if isinstance(value, (list, tuple)):
+            return tuple(str(x).strip() for x in value if str(x).strip())
+        return value
 
     @field_validator("api_keys", mode="before")
     @classmethod

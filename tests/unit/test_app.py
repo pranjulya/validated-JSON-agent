@@ -20,7 +20,7 @@ def test_production_hides_docs() -> None:
     app = create_app(
         Settings(
             environment="production",
-            api_keys=("k",),
+            api_keys=("a" * 16,),
             _env_file=None,
             database_url="postgresql+psycopg://user:pass@localhost/db",
             input_hmac_key="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
