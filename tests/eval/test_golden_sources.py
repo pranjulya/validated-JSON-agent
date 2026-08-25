@@ -35,7 +35,9 @@ def test_golden_source_case(path: Path, case: dict) -> None:
     assert case["input"].strip()
     assert case["expect_layer"] in {"pass", "repairable", "non_repairable", "n/a"}
     registry = build_default_registry()
-    definition = registry.resolve(SchemaKey(name=case["schema_name"], version=case["schema_version"]))
+    definition = registry.resolve(
+        SchemaKey(name=case["schema_name"], version=case["schema_version"])
+    )
     outcome = success_from_case(case)
 
     if case["expect_layer"] == "pass":
@@ -118,5 +120,3 @@ def test_phase1_schema_fixtures_are_not_source_goldens() -> None:
         payload = json.loads(path.read_text(encoding="utf-8"))
         assert "input" not in payload or "schema_name" not in payload
         assert path.stem not in source_ids
-
-

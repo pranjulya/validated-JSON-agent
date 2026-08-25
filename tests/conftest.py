@@ -28,6 +28,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         if item.get_closest_marker("slow") and not run_slow:
             item.add_marker(skip_slow)
 
+
 if TYPE_CHECKING:
     from structured_output_gateway.config import Settings
 

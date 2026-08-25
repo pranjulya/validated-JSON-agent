@@ -27,7 +27,9 @@ from tests.eval.helpers import (
 )
 
 PASS_CASE = next(
-    c for _, c in load_golden_cases() if c["schema_name"] == "customer_profile" and c["expect_layer"] == "pass"
+    c
+    for _, c in load_golden_cases()
+    if c["schema_name"] == "customer_profile" and c["expect_layer"] == "pass"
 )
 
 
@@ -71,7 +73,11 @@ def test_db_down_on_received_is_fail_closed() -> None:
     resp = client.post(
         "/v1/generations",
         headers=auth(),
-        json={"schema_name": "customer_profile", "schema_version": "1", "input": PASS_CASE["input"]},
+        json={
+            "schema_name": "customer_profile",
+            "schema_version": "1",
+            "input": PASS_CASE["input"],
+        },
     )
     assert resp.status_code == 503
     body = resp.json()
@@ -89,7 +95,11 @@ def test_db_down_after_trusted_result_does_not_return_payload() -> None:
     resp = client.post(
         "/v1/generations",
         headers=auth(),
-        json={"schema_name": "customer_profile", "schema_version": "1", "input": PASS_CASE["input"]},
+        json={
+            "schema_name": "customer_profile",
+            "schema_version": "1",
+            "input": PASS_CASE["input"],
+        },
     )
     assert resp.status_code == 503
     body = resp.json()
@@ -99,7 +109,9 @@ def test_db_down_after_trusted_result_does_not_return_payload() -> None:
 
 
 def test_timeout_then_unavailable_map_to_provider_failures() -> None:
-    timeout_client = eval_client(RepeatProvider(ProviderError(ProviderErrorKind.timeout, detail="sdk_timeout")))
+    timeout_client = eval_client(
+        RepeatProvider(ProviderError(ProviderErrorKind.timeout, detail="sdk_timeout"))
+    )
     resp = timeout_client.post(
         "/v1/generations",
         headers=auth(),
@@ -112,7 +124,9 @@ def test_timeout_then_unavailable_map_to_provider_failures() -> None:
         FailureCode.DEADLINE_EXCEEDED,
     }
 
-    down_client = eval_client(RepeatProvider(ProviderError(ProviderErrorKind.unavailable, detail="sdk_connection")))
+    down_client = eval_client(
+        RepeatProvider(ProviderError(ProviderErrorKind.unavailable, detail="sdk_connection"))
+    )
     resp2 = down_client.post(
         "/v1/generations",
         headers=auth(),
@@ -126,7 +140,9 @@ def test_timeout_then_unavailable_map_to_provider_failures() -> None:
 
 
 def test_rate_limit_429_maps_without_payload() -> None:
-    client = eval_client(RepeatProvider(ProviderError(ProviderErrorKind.rate_limit, detail="http_429")))
+    client = eval_client(
+        RepeatProvider(ProviderError(ProviderErrorKind.rate_limit, detail="http_429"))
+    )
     resp = client.post(
         "/v1/generations",
         headers=auth(),
@@ -151,12 +167,20 @@ def test_exporter_down_does_not_fail_generate(monkeypatch: pytest.MonkeyPatch) -
     resp = client.post(
         "/v1/generations",
         headers=auth(),
-        json={"schema_name": "customer_profile", "schema_version": "1", "input": PASS_CASE["input"]},
+        json={
+            "schema_name": "customer_profile",
+            "schema_version": "1",
+            "input": PASS_CASE["input"],
+        },
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["status"] == "success"
 
 
 def test_domain_and_repo_persistence_failed_are_both_classified() -> None:
-    assert FailureClassifier.classify(DomainPersistenceFailed()).code is FailureCode.PERSISTENCE_ERROR
-    assert FailureClassifier.classify(PersistenceFailed("down")).code is FailureCode.PERSISTENCE_ERROR
+    assert (
+        FailureClassifier.classify(DomainPersistenceFailed()).code is FailureCode.PERSISTENCE_ERROR
+    )
+    assert (
+        FailureClassifier.classify(PersistenceFailed("down")).code is FailureCode.PERSISTENCE_ERROR
+    )

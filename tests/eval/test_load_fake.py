@@ -16,7 +16,9 @@ from tests.eval.helpers import (
 )
 
 PASS_CASE = next(
-    c for _, c in load_golden_cases() if c["schema_name"] == "customer_profile" and c["expect_layer"] == "pass"
+    c
+    for _, c in load_golden_cases()
+    if c["schema_name"] == "customer_profile" and c["expect_layer"] == "pass"
 )
 
 
