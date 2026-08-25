@@ -2039,7 +2039,25 @@ Do not change retry limits, schemas, or privacy to tick a box.
 **Learn:** a backlog row is not permission to build.  
 **Verify:** the PR contains **no** `src/` product code; AGENTS.md does not say “next: Redis.”
 
-There is **no Phase 21** in V1. Further work needs a new approved section in this file.
+### Phase 21 — Opening a V2 Charter *(added by Grok, 2026-08-25)*
+
+**Not in the original §22 list.** Governance only. Executable plan: `Implementation/Phase 21 implementation.md`.
+
+Phase 20 said V1 has no Phase 21. This optional phase is **how a V2 may be opened**, not V2 itself.
+
+**Build:** `docs/v2-charter.md` — gates (backlog id, ADR, amendment if A-xx conflicts, tests, privacy) before any V2 code. First slice left **TBD** (human fills; agents must not pick Redis).  
+**Learn:** `/v1` stays compatible; breaking transport is `/v2`. Retry/schema/privacy still need an ADR.  
+**Verify:** docs-only PR; no adapters, no `/v2` routes.
+
+### Phase 22 — Released Schema Evolution Playbook *(added by Grok, 2026-08-25)*
+
+**Not in the original §22 list.** Procedure for §9.3 / §4.4. Executable plan: `Implementation/Phase 22 implementation.md`.
+
+**Build:** `docs/schema-evolution.md` checklist to add a numeric schema version **without** editing released v1 modules.  
+**Learn:** HTTP `/v1` ≠ schema `"2"`. `latest_version` is numeric among non-disabled (A-08).  
+**Verify:** default production registry still the three V1 keys; no invented `invoice_extraction` v2 fields in this phase.
+
+A real new schema version is a **separate approved slice**, not this playbook. There is **no product Phase 23** in V1.
 
 ---
 
