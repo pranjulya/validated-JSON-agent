@@ -155,12 +155,13 @@ def create_app(
         from opentelemetry import trace as _trace
 
         tracer = _trace.get_tracer("structured_output_gateway")
-        span_name = f"http.request {request.method} {request.url.path}"
-        with tracer.start_as_current_span(span_name) as span:
+        with tracer.start_as_current_span("http.request") as span:
             span.set_attribute("http.method", request.method)
-            span.set_attribute("http.route", request.url.path)
+            span.set_attribute("http.route", "http.request")
+            # Try to refine to matched route template after routing if available
             response = await call_next(request)
-            span.set_attribute("http.status_code", response.status_code)
+            received = getattr(response, "status_code", 200)
+            span.set_attribute("http.status_code", received)
             # Content-free: never set input/data/body attributes
             # Secure headers
             response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -182,11 +183,18 @@ def create_app(
             raise exc
         import logging as _logging
 
-        _logging.getLogger("structured_output_gateway").error("unhandled", extra={"exc_class": type(exc).__name__})
+        _logging.getLogger("structured_output_gateway").error(
+            "unhandled", extra={"exc_class": type(exc).__name__}
+        )
         from structured_output_gateway.api.errors import build_error_response
         from structured_output_gateway.domain.failures import FailureCode
 
-        return build_error_response(request=request, failure=__import__("structured_output_gateway.domain.failures", fromlist=["Failure"]).Failure.from_code(FailureCode.INTERNAL_ERROR))
+        return build_error_response(
+            request=request,
+            failure=__import__(
+                "structured_output_gateway.domain.failures", fromlist=["Failure"]
+            ).Failure.from_code(FailureCode.INTERNAL_ERROR),
+        )
 
     @app.get("/metrics", include_in_schema=False)
     def _metrics(request: Request):  # type: ignore[no-untyped-def]
@@ -205,7 +213,17 @@ def create_app(
             if not _hmac.compare_digest(presented, token):
                 from fastapi.responses import JSONResponse as _JR2
 
-                return _JR2(status_code=401, content={"error": {"code": "AUTHENTICATION_FAILED", "message": "Authentication failed.", "request_id": getattr(request.state, "request_id", ""), "retryable": False}})
+                return _JR2(
+                    status_code=401,
+                    content={
+                        "error": {
+                            "code": "AUTHENTICATION_FAILED",
+                            "message": "Authentication failed.",
+                            "request_id": getattr(request.state, "request_id", ""),
+                            "retryable": False,
+                        }
+                    },
+                )
         from fastapi.responses import Response as _Response
 
         from structured_output_gateway.infrastructure.observability.metrics import (

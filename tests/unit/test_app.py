@@ -71,7 +71,9 @@ def test_api_keys_parsing_trims_and_drops_empty() -> None:
 
 
 def test_no_generation_route_yet(client: TestClient) -> None:
-    response = client.post("/v1/generations", json={})  # no auth -> 401 now that route exists in Phase 11
+    response = client.post(
+        "/v1/generations", json={}
+    )  # no auth -> 401 now that route exists in Phase 11
     assert response.status_code == 401
 
 

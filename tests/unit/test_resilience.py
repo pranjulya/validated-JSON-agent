@@ -161,9 +161,13 @@ def test_retry_after_honored_when_fits() -> None:
 def test_retry_after_ignored_when_does_not_fit_deadline() -> None:
     clock = _FakeClock()
     sleeper = _FakeSleeper(clock)
-    provider = _QueueProvider([ProviderError(ProviderErrorKind.rate_limit, retry_after_seconds=100)])
+    provider = _QueueProvider(
+        [ProviderError(ProviderErrorKind.rate_limit, retry_after_seconds=100)]
+    )
     resilient = ResilientLLMProvider(provider, clock, sleeper, _FakeRng())
-    res = resilient.generate(_request(deadline=T0 + timedelta(seconds=10)), _budget(deadline=T0 + timedelta(seconds=10)))
+    res = resilient.generate(
+        _request(deadline=T0 + timedelta(seconds=10)), _budget(deadline=T0 + timedelta(seconds=10))
+    )
     assert res.terminal_failure is not None
     assert res.terminal_failure.code is FailureCode.DEADLINE_EXCEEDED
     assert provider.calls == 1

@@ -70,7 +70,9 @@ class PostgresGenerationRepository:
         try:
             with self._session_factory() as session:
                 req_row = session.execute(
-                    select(GenerationRequestRow).where(GenerationRequestRow.request_id == metadata.request_id)
+                    select(GenerationRequestRow).where(
+                        GenerationRequestRow.request_id == metadata.request_id
+                    )
                 ).scalar_one_or_none()
                 if req_row is None:
                     raise PersistenceFailed(f"request {metadata.request_id!r} not found")
@@ -81,11 +83,15 @@ class PostgresGenerationRepository:
                     generation_request_id=str(req_row.id),
                     logical_attempt_number=metadata.logical_attempt,
                     provider_call_number=metadata.provider_call,
-                    attempt_kind=metadata.attempt_kind.value if metadata.attempt_kind else "INITIAL",
+                    attempt_kind=metadata.attempt_kind.value
+                    if metadata.attempt_kind
+                    else "INITIAL",
                     provider_request_id=metadata.provider_request_id,
                     finish_reason=metadata.finish_reason,
                     failure_code=metadata.failure_code,
-                    retry_disposition=metadata.retry_disposition.value if metadata.retry_disposition else "NONE",
+                    retry_disposition=metadata.retry_disposition.value
+                    if metadata.retry_disposition
+                    else "NONE",
                     input_tokens=metadata.input_tokens,
                     output_tokens=metadata.output_tokens,
                     latency_ms=metadata.latency_ms,
@@ -110,20 +116,30 @@ class PostgresGenerationRepository:
                     row = ValidationFailureRow(
                         id=str(uuid.uuid4()),
                         generation_attempt_id=issue.generation_attempt_id or str(uuid.uuid4()),
-                        layer=issue.layer.value if hasattr(issue.layer, "value") else str(issue.layer),
+                        layer=issue.layer.value
+                        if hasattr(issue.layer, "value")
+                        else str(issue.layer),
                         issue_code=issue.issue_code,
                         field_path=issue.field_path,
-                        safe_message=(issue.safe_message or "")[:256] if issue.safe_message else None,
+                        safe_message=(issue.safe_message or "")[:256]
+                        if issue.safe_message
+                        else None,
                         repairable=issue.repairable,
                         created_at=_utcnow(),
                     )
                     if issue.generation_attempt_id is None:
-                        raise PersistenceFailed("generation_attempt_id is required for validation issues")
+                        raise PersistenceFailed(
+                            "generation_attempt_id is required for validation issues"
+                        )
                     exists = session.execute(
-                        select(GenerationAttemptRow.id).where(GenerationAttemptRow.id == issue.generation_attempt_id)
+                        select(GenerationAttemptRow.id).where(
+                            GenerationAttemptRow.id == issue.generation_attempt_id
+                        )
                     ).scalar_one_or_none()
                     if exists is None:
-                        raise PersistenceFailed(f"attempt {issue.generation_attempt_id!r} not found")
+                        raise PersistenceFailed(
+                            f"attempt {issue.generation_attempt_id!r} not found"
+                        )
                     session.add(row)
                 session.commit()
         except PersistenceFailed:
@@ -139,11 +155,15 @@ class PostgresGenerationRepository:
     def complete_failure(self, metadata: FailureMetadata) -> None:
         self._complete(metadata.request_id, "FAILED", metadata.completed_at, metadata)
 
-    def _complete(self, request_id: str, target: str, completed_at: datetime, metadata: object) -> None:
+    def _complete(
+        self, request_id: str, target: str, completed_at: datetime, metadata: object
+    ) -> None:
         try:
             with self._session_factory() as session:
                 row = session.execute(
-                    select(GenerationRequestRow).where(GenerationRequestRow.request_id == request_id)
+                    select(GenerationRequestRow).where(
+                        GenerationRequestRow.request_id == request_id
+                    )
                 ).scalar_one_or_none()
                 if row is None:
                     raise PersistenceFailed(f"request {request_id!r} not found")
@@ -157,7 +177,9 @@ class PostgresGenerationRepository:
                 row.completed_at = completed_at
                 failure_code = getattr(metadata, "code", None)
                 if failure_code is not None:
-                    row.terminal_failure_code = failure_code.value if hasattr(failure_code, "value") else str(failure_code)
+                    row.terminal_failure_code = (
+                        failure_code.value if hasattr(failure_code, "value") else str(failure_code)
+                    )
                 row.logical_attempt_count = getattr(metadata, "logical_attempts", 0)
                 row.provider_call_count = getattr(metadata, "provider_calls", 0)
                 if hasattr(metadata, "input_tokens_total"):

@@ -85,7 +85,9 @@ def _service_for(provider: LLMProvider, registry=None) -> StructuredGenerationSe
 
 
 def _command(schema_name: str, schema_version: str, input_text: str) -> GenerationCommand:
-    return GenerationCommand(schema_name=schema_name, schema_version=schema_version, input=input_text)
+    return GenerationCommand(
+        schema_name=schema_name, schema_version=schema_version, input=input_text
+    )
 
 
 def test_happy_path_customer_profile() -> None:

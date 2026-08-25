@@ -47,7 +47,12 @@ def list_schemas(request: Request) -> JSONResponse:
             raw = filtered
         else:
             raw = []
-            return build_error_response(request=request, failure=__import__("structured_output_gateway.domain.failures", fromlist=["Failure"]).Failure.from_code(FailureCode.FORBIDDEN))
+            return build_error_response(
+                request=request,
+                failure=__import__(
+                    "structured_output_gateway.domain.failures", fromlist=["Failure"]
+                ).Failure.from_code(FailureCode.FORBIDDEN),
+            )
     body = {"schemas": raw}
     response = JSONResponse(content=body)
     response.headers["X-Request-ID"] = rid
@@ -65,7 +70,12 @@ def get_version(
     _auth: None = Depends(lambda: None),
 ) -> JSONResponse:
     if not is_schema_allowed(request, schema_name, schema_version):
-        return build_error_response(request=request, failure=__import__("structured_output_gateway.domain.failures", fromlist=["Failure"]).Failure.from_code(FailureCode.FORBIDDEN))
+        return build_error_response(
+            request=request,
+            failure=__import__(
+                "structured_output_gateway.domain.failures", fromlist=["Failure"]
+            ).Failure.from_code(FailureCode.FORBIDDEN),
+        )
     rid = _request_id(request)
     registry = request.app.state.registry
     data = get_schema_version(registry, schema_name, schema_version)

@@ -6,10 +6,14 @@ structured_generation_requests_total = Counter(
     "structured_generation_requests_total", "Total generation requests", ["schema", "version"]
 )
 structured_generation_success_total = Counter(
-    "structured_generation_success_total", "Successful generations", ["schema", "version", "outcome"]
+    "structured_generation_success_total",
+    "Successful generations",
+    ["schema", "version", "outcome"],
 )
 structured_generation_failures_total = Counter(
-    "structured_generation_failures_total", "Failed generations", ["schema", "version", "failure_code"]
+    "structured_generation_failures_total",
+    "Failed generations",
+    ["schema", "version", "failure_code"],
 )
 structured_generation_provider_calls_total = Counter(
     "structured_generation_provider_calls_total", "Provider calls", ["provider", "model", "outcome"]
@@ -39,7 +43,9 @@ structured_generation_latency_seconds = Histogram(
     "structured_generation_latency_seconds", "End-to-end latency", ["schema", "version", "outcome"]
 )
 structured_generation_provider_latency_seconds = Histogram(
-    "structured_generation_provider_latency_seconds", "Provider latency", ["provider", "model", "outcome"]
+    "structured_generation_provider_latency_seconds",
+    "Provider latency",
+    ["provider", "model", "outcome"],
 )
 structured_generation_attempts = Histogram(
     "structured_generation_attempts", "Logical attempts per finished request", ["schema", "version"]

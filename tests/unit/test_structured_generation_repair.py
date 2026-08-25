@@ -87,7 +87,10 @@ def test_parse_repair_then_success() -> None:
 
 def test_schema_repair_then_success() -> None:
     provider = _QueueProvider(
-        [_success({"name": "A", "email": "a@b.co", "extra": True}), _success(_load(FIXTURES / "customer_profile" / "valid-spec.json"))]
+        [
+            _success({"name": "A", "email": "a@b.co", "extra": True}),
+            _success(_load(FIXTURES / "customer_profile" / "valid-spec.json")),
+        ]
     )
     res = _service(provider).generate(_cmd("customer_profile"))
     assert res.__class__.__name__ == "GenerationResult"
@@ -113,7 +116,12 @@ def test_no_progress_stops_without_third_call() -> None:
 
 
 def test_must_not_repair_refusal() -> None:
-    provider = _QueueProvider([ProviderError(ProviderErrorKind.refusal, detail="refusal"), _success(_load(FIXTURES / "customer_profile" / "valid-spec.json"))])
+    provider = _QueueProvider(
+        [
+            ProviderError(ProviderErrorKind.refusal, detail="refusal"),
+            _success(_load(FIXTURES / "customer_profile" / "valid-spec.json")),
+        ]
+    )
     res = _service(provider).generate(_cmd("customer_profile"))
     assert res.failure.code is FailureCode.PROVIDER_REFUSAL  # type: ignore[attr-defined]
     assert provider.calls == 1
@@ -132,25 +140,58 @@ def test_must_not_repair_non_repairable_business() -> None:
 
     class _NonRepairable:
         def validate(self, model, source_input):  # type: ignore[no-untyped-def]
-            return (ValidationIssue(code="SECURITY_TICKET_PRIORITY_TOO_LOW", path="priority", message="x", repairable=False),)
+            return (
+                ValidationIssue(
+                    code="SECURITY_TICKET_PRIORITY_TOO_LOW",
+                    path="priority",
+                    message="x",
+                    repairable=False,
+                ),
+            )
 
     builder = RegistryBuilder()
-    builder.add(name="support_ticket", version="1", model_type=SupportTicketV1, business_validator=_NonRepairable())
+    builder.add(
+        name="support_ticket",
+        version="1",
+        model_type=SupportTicketV1,
+        business_validator=_NonRepairable(),
+    )
     from structured_output_gateway.domain.schemas.customer_profile_v1 import CustomerProfileV1
     from structured_output_gateway.domain.validators.customer_profile_v1 import (
         CustomerProfileV1Validator,
     )
 
-    builder.add(name="customer_profile", version="1", model_type=CustomerProfileV1, business_validator=CustomerProfileV1Validator())
+    builder.add(
+        name="customer_profile",
+        version="1",
+        model_type=CustomerProfileV1,
+        business_validator=CustomerProfileV1Validator(),
+    )
     from structured_output_gateway.domain.schemas.invoice_extraction_v1 import InvoiceExtractionV1
     from structured_output_gateway.domain.validators.invoice_extraction_v1 import (
         InvoiceExtractionV1Validator,
     )
 
-    builder.add(name="invoice_extraction", version="1", model_type=InvoiceExtractionV1, business_validator=InvoiceExtractionV1Validator())
+    builder.add(
+        name="invoice_extraction",
+        version="1",
+        model_type=InvoiceExtractionV1,
+        business_validator=InvoiceExtractionV1Validator(),
+    )
 
     registry = builder.build()
-    provider2 = _QueueProvider([_success({"title": "Possible breach", "category": "security", "priority": "low", "description": "User reports a suspicious login email that might be phishing."})])
+    provider2 = _QueueProvider(
+        [
+            _success(
+                {
+                    "title": "Possible breach",
+                    "category": "security",
+                    "priority": "low",
+                    "description": "User reports a suspicious login email that might be phishing.",
+                }
+            )
+        ]
+    )
     from structured_output_gateway.application.structured_generation import (
         StructuredGenerationService as _SGS2,
     )
@@ -162,10 +203,18 @@ def test_must_not_repair_non_repairable_business() -> None:
 
 
 def test_issue_cap_and_repair_prompt_uses_repair_not_initial() -> None:
-    provider = _QueueProvider([_success(None, text="bad json"), _success(_load(FIXTURES / "customer_profile" / "valid-spec.json"))])
+    provider = _QueueProvider(
+        [
+            _success(None, text="bad json"),
+            _success(_load(FIXTURES / "customer_profile" / "valid-spec.json")),
+        ]
+    )
     service = _service(provider)
     res = service.generate(_cmd("customer_profile"))
     assert res.__class__.__name__ == "GenerationResult"
     # Second call used repair path (has prior_output + trust line), not initial
     assert len(provider.last_messages) == 2
-    assert "prior_output" in provider.last_messages[1][1]["content"].lower() or "Return the full" in provider.last_messages[1][1]["content"]
+    assert (
+        "prior_output" in provider.last_messages[1][1]["content"].lower()
+        or "Return the full" in provider.last_messages[1][1]["content"]
+    )

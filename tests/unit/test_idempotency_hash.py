@@ -14,10 +14,24 @@ from structured_output_gateway.infrastructure.persistence.crypto import (
 
 
 def test_canonical_hash_stable_and_sorted() -> None:
-    body = {"schema_name": "customer_profile", "schema_version": "1", "input": " hi ", "provider": "default", "model": "default"}
+    body = {
+        "schema_name": "customer_profile",
+        "schema_version": "1",
+        "input": " hi ",
+        "provider": "default",
+        "model": "default",
+    }
     stripped = {**body, "input": body["input"].strip()}
     h1 = canonical_request_hash(stripped)
-    h2 = canonical_request_hash({"input": "hi", "model": "default", "provider": "default", "schema_name": "customer_profile", "schema_version": "1"})
+    h2 = canonical_request_hash(
+        {
+            "input": "hi",
+            "model": "default",
+            "provider": "default",
+            "schema_name": "customer_profile",
+            "schema_version": "1",
+        }
+    )
     assert h1 == h2
     assert len(h1) == 64
 
