@@ -28,7 +28,9 @@ class GenerationRequestRow(Base):
     client_id: Mapped[str] = mapped_column(String(128), nullable=False)
     schema_name: Mapped[str] = mapped_column(String(128), nullable=False)
     schema_version: Mapped[str] = mapped_column(String(32), nullable=False)
-    provider_alias: Mapped[str] = mapped_column(String(64), nullable=False, server_default="default")
+    provider_alias: Mapped[str] = mapped_column(
+        String(64), nullable=False, server_default="default"
+    )
     model_alias: Mapped[str] = mapped_column(String(64), nullable=False, server_default="default")
     input_fingerprint: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(String(16), nullable=False)
@@ -44,7 +46,10 @@ class GenerationRequestRow(Base):
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
-        CheckConstraint("status IN ('RECEIVED','SUCCEEDED','FAILED','REJECTED')", name="ck_generation_requests_status"),
+        CheckConstraint(
+            "status IN ('RECEIVED','SUCCEEDED','FAILED','REJECTED')",
+            name="ck_generation_requests_status",
+        ),
         Index("ix_generation_requests_client_id", "client_id"),
         Index("ix_generation_requests_created_at", "created_at"),
     )
@@ -67,7 +72,9 @@ class GenerationAttemptRow(Base):
     provider_request_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     finish_reason: Mapped[str | None] = mapped_column(String(64), nullable=True)
     failure_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    retry_disposition: Mapped[str] = mapped_column(String(32), nullable=False, server_default="NONE")
+    retry_disposition: Mapped[str] = mapped_column(
+        String(32), nullable=False, server_default="NONE"
+    )
     input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -84,10 +91,16 @@ class GenerationAttemptRow(Base):
             name="ck_generation_attempts_disposition",
         ),
         Index("ix_generation_attempts_request_id", "generation_request_id"),
-        UniqueConstraint("generation_request_id", "provider_call_number", name="uq_generation_attempts_call_number"),
+        UniqueConstraint(
+            "generation_request_id",
+            "provider_call_number",
+            name="uq_generation_attempts_call_number",
+        ),
     )
 
-    generation_request: Mapped[GenerationRequestRow] = relationship("GenerationRequestRow", back_populates="attempts")
+    generation_request: Mapped[GenerationRequestRow] = relationship(
+        "GenerationRequestRow", back_populates="attempts"
+    )
     validation_failures: Mapped[list[ValidationFailureRow]] = relationship(
         "ValidationFailureRow", back_populates="generation_attempt", cascade="all, delete-orphan"
     )
@@ -108,7 +121,9 @@ class ValidationFailureRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     __table_args__ = (
-        CheckConstraint("layer IN ('PARSE','SCHEMA','BUSINESS')", name="ck_validation_failures_layer"),
+        CheckConstraint(
+            "layer IN ('PARSE','SCHEMA','BUSINESS')", name="ck_validation_failures_layer"
+        ),
         Index("ix_validation_failures_attempt_id", "generation_attempt_id"),
         Index("ix_validation_failures_issue_code", "issue_code"),
     )

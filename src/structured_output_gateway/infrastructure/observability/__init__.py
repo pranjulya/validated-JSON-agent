@@ -9,4 +9,11 @@ from structured_output_gateway.infrastructure.observability.metrics import (
 )
 from structured_output_gateway.infrastructure.observability.tracing import setup_tracing
 
-__all__ = ["JsonLogFormatter", "OtelTelemetry", "get_logger", "metrics_content_type", "metrics_text", "setup_tracing"]
+__all__ = [
+    "JsonLogFormatter",
+    "OtelTelemetry",
+    "get_logger",
+    "metrics_content_type",
+    "metrics_text",
+    "setup_tracing",
+]

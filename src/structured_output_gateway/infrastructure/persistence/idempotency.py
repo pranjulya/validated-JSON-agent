@@ -41,8 +41,15 @@ class IdempotencyRecordRow(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
     __table_args__ = (
-        CheckConstraint("state IN ('IN_PROGRESS','COMPLETED','FAILED')", name="ck_idempotency_records_state"),
-        UniqueConstraint("client_id", "endpoint", "idempotency_key_hash", name="uq_idempotency_records_client_endpoint_key"),
+        CheckConstraint(
+            "state IN ('IN_PROGRESS','COMPLETED','FAILED')", name="ck_idempotency_records_state"
+        ),
+        UniqueConstraint(
+            "client_id",
+            "endpoint",
+            "idempotency_key_hash",
+            name="uq_idempotency_records_client_endpoint_key",
+        ),
         Index("ix_idempotency_records_expires_at", "expires_at"),
     )
 
@@ -105,15 +112,28 @@ def acquire_or_replay(  # type: ignore[no-untyped-def]
                             if blob is None:
                                 return None  # TTL-deleted: generate anew; caller deletes row
                             try:
-                                plaintext = open_seal(encryption_key, client_id=client_id, request_hash=request_hash, blob=bytes(blob))
+                                plaintext = open_seal(
+                                    encryption_key,
+                                    client_id=client_id,
+                                    request_hash=request_hash,
+                                    blob=bytes(blob),
+                                )
                             except Exception as exc:
                                 raise PersistenceFailed(str(exc)) from exc
                             body = json.loads(plaintext.decode("utf-8"))
-                            return {"replay": True, "http_status": int(existing.http_status or 200), "body": body}
+                            return {
+                                "replay": True,
+                                "http_status": int(existing.http_status or 200),
+                                "body": body,
+                            }
                         time.sleep(poll_interval_ms / 1000.0)
                 if state in ("COMPLETED", "FAILED"):
                     # Check TTL
-                    if existing.expires_at is not None and now >= (existing.expires_at.replace(tzinfo=UTC) if existing.expires_at.tzinfo is None else existing.expires_at):
+                    if existing.expires_at is not None and now >= (
+                        existing.expires_at.replace(tzinfo=UTC)
+                        if existing.expires_at.tzinfo is None
+                        else existing.expires_at
+                    ):
                         # Expired: delete row so reuse is allowed
                         session.delete(existing)
                         session.commit()
@@ -125,20 +145,32 @@ def acquire_or_replay(  # type: ignore[no-untyped-def]
                             session.commit()
                         else:
                             try:
-                                plaintext = open_seal(encryption_key, client_id=client_id, request_hash=request_hash, blob=bytes(blob))
+                                plaintext = open_seal(
+                                    encryption_key,
+                                    client_id=client_id,
+                                    request_hash=request_hash,
+                                    blob=bytes(blob),
+                                )
                             except Exception as exc:
                                 raise PersistenceFailed(str(exc)) from exc
                             body = json.loads(plaintext.decode("utf-8"))
-                            return {"replay": True, "http_status": int(existing.http_status or 200), "body": body}
+                            return {
+                                "replay": True,
+                                "http_status": int(existing.http_status or 200),
+                                "body": body,
+                            }
                             # persisted replay handled above; fall through only if expired
                 # If we deleted, fall through to insert
-                if session.execute(
-                    select(IdempotencyRecordRow).where(
-                        IdempotencyRecordRow.client_id == client_id,
-                        IdempotencyRecordRow.endpoint == ENDPOINT,
-                        IdempotencyRecordRow.idempotency_key_hash == key_hash,
-                    )
-                ).scalar_one_or_none() is not None:
+                if (
+                    session.execute(
+                        select(IdempotencyRecordRow).where(
+                            IdempotencyRecordRow.client_id == client_id,
+                            IdempotencyRecordRow.endpoint == ENDPOINT,
+                            IdempotencyRecordRow.idempotency_key_hash == key_hash,
+                        )
+                    ).scalar_one_or_none()
+                    is not None
+                ):
                     # Another path already handled
                     return {"replay": True, "http_status": 200, "body": {}}  # unreachable but typed
 
@@ -160,7 +192,7 @@ def acquire_or_replay(  # type: ignore[no-untyped-def]
             session.commit()
             return None  # caller should generate
     except IntegrityError:
-        # Concurrent winner: treat as coalesce by re-reading
+        # Concurrent winner: re-read and wait/replay
         with session_factory() as session:
             existing = session.execute(
                 select(IdempotencyRecordRow).where(
@@ -173,7 +205,52 @@ def acquire_or_replay(  # type: ignore[no-untyped-def]
                 return None
             if str(existing.request_hash) != request_hash:
                 return {"conflict": True, "existing": existing}
-            return {"coalesce": True, "existing": existing}
+            state = str(existing.state)
+            if state in ("COMPLETED", "FAILED"):
+                blob = existing.encrypted_response
+                if blob is not None:
+                    try:
+                        plaintext = open_seal(
+                            encryption_key,
+                            client_id=client_id,
+                            request_hash=request_hash,
+                            blob=bytes(blob),
+                        )
+                    except Exception as exc:
+                        raise PersistenceFailed(str(exc)) from exc
+                    body = json.loads(plaintext.decode("utf-8"))
+                    return {
+                        "replay": True,
+                        "http_status": int(existing.http_status or 200),
+                        "body": body,
+                    }
+                return None
+            # IN_PROGRESS: coalesce by waiting
+            while True:
+                if deadline is not None and _utcnow() >= deadline:
+                    return {"deadline_exceeded": True}
+                session.refresh(existing)
+                state2 = str(existing.state)
+                if state2 in ("COMPLETED", "FAILED"):
+                    blob = existing.encrypted_response
+                    if blob is None:
+                        return None
+                    try:
+                        plaintext = open_seal(
+                            encryption_key,
+                            client_id=client_id,
+                            request_hash=request_hash,
+                            blob=bytes(blob),
+                        )
+                    except Exception as exc:
+                        raise PersistenceFailed(str(exc)) from exc
+                    body = json.loads(plaintext.decode("utf-8"))
+                    return {
+                        "replay": True,
+                        "http_status": int(existing.http_status or 200),
+                        "body": body,
+                    }
+                time.sleep(poll_interval_ms / 1000.0)
     return None
 
 
@@ -190,7 +267,9 @@ def complete_idempotency(  # type: ignore[no-untyped-def]
     from structured_output_gateway.infrastructure.persistence.crypto import idempotency_key_hash
 
     key_hash = idempotency_key_hash(idempotency_key)
-    plaintext = json.dumps(response_body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    plaintext = json.dumps(
+        response_body, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
     blob = seal(encryption_key, client_id=client_id, request_hash=request_hash, plaintext=plaintext)
     state = "COMPLETED" if 200 <= http_status < 300 else "FAILED"
     with session_factory() as session:

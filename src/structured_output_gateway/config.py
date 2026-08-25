@@ -50,13 +50,17 @@ class Settings(BaseSettings):
     db_pool_timeout: int = Field(default=5, ge=1)
     request_retention_days: int = Field(default=30, ge=1)
     attempt_retention_days: int = Field(default=30, ge=1)
-    idempotency_encryption_key: str = Field(default="", validation_alias="IDEMPOTENCY_ENCRYPTION_KEY")
+    idempotency_encryption_key: str = Field(
+        default="", validation_alias="IDEMPOTENCY_ENCRYPTION_KEY"
+    )
     idempotency_ttl_seconds: int = Field(default=86400, ge=1, le=604800)
     metrics_token: str = Field(default="", validation_alias="GATEWAY_METRICS_TOKEN")
     schema_allowlist: Annotated[Mapping[str, tuple[str, ...]], NoDecode] = Field(
         default_factory=dict, validation_alias="GATEWAY_SCHEMA_ALLOWLIST"
     )
-    cors_origins: Annotated[tuple[str, ...], NoDecode] = Field(default=(), validation_alias="GATEWAY_CORS_ORIGINS")
+    cors_origins: Annotated[tuple[str, ...], NoDecode] = Field(
+        default=(), validation_alias="GATEWAY_CORS_ORIGINS"
+    )
 
     @field_validator("schema_allowlist", mode="before")
     @classmethod

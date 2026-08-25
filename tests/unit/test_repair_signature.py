@@ -15,7 +15,9 @@ def test_truncation_does_not_change_hash() -> None:
     codes: tuple[str, ...] = ("SCHEMA_REQUIRED_FIELD_MISSING",)
     sig_full = no_progress_signature(payload_bytes=payload, issue_codes=codes)
     sig_trunc = no_progress_signature(payload_bytes=payload[:8192], issue_codes=codes)
-    assert sig_full != sig_trunc  # hash is uncapped; truncation would change it if you hashed truncated prior
+    assert (
+        sig_full != sig_trunc
+    )  # hash is uncapped; truncation would change it if you hashed truncated prior
     assert len(truncate_prior_output("a" * 9000, 8192).encode()) == 8192
 
 

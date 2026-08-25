@@ -131,7 +131,9 @@ class ResilientLLMProvider:
                 and float(retry_after) >= 0
             ):
                 candidate = float(retry_after)
-                if self._clock.now() + _to_timedelta(candidate) < min(request.deadline, budget.deadline):
+                if self._clock.now() + _to_timedelta(candidate) < min(
+                    request.deadline, budget.deadline
+                ):
                     delay = candidate
                 else:
                     failure = Failure.from_code(FailureCode.DEADLINE_EXCEEDED)

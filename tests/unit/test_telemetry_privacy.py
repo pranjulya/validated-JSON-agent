@@ -11,7 +11,14 @@ from structured_output_gateway.ports.provider import LLMProvider, ProviderSucces
 
 class _FakeProvider(LLMProvider):
     def generate(self, request):  # type: ignore[no-untyped-def]
-        return ProviderSuccess(payload={"name": "A", "email": "john@example.com", "age": 1}, text=json.dumps({"name": "A", "email": "john@example.com", "age": 1}), usage=Usage(), provider_request_id=None, finish_reason="stop", refused=False)
+        return ProviderSuccess(
+            payload={"name": "A", "email": "john@example.com", "age": 1},
+            text=json.dumps({"name": "A", "email": "john@example.com", "age": 1}),
+            usage=Usage(),
+            provider_request_id=None,
+            finish_reason="stop",
+            refused=False,
+        )
 
 
 def test_logs_do_not_contain_pii(caplog) -> None:  # type: ignore[no-untyped-def]
@@ -37,10 +44,21 @@ def test_logs_do_not_contain_pii(caplog) -> None:  # type: ignore[no-untyped-def
         def request_id(self) -> str:
             return "req_privacy"
 
-    service = StructuredGenerationService(registry=build_default_registry(), provider=_FakeProvider(), clock=_Clock(), id_factory=_Ids())
+    service = StructuredGenerationService(
+        registry=build_default_registry(),
+        provider=_FakeProvider(),
+        clock=_Clock(),
+        id_factory=_Ids(),
+    )
     client = TestClient(create_app(settings, generation_service=service))
-    client.post("/v1/generations", headers={"Authorization": "Bearer k"}, json={"schema_name": "customer_profile", "schema_version": "1", "input": email})
-    text = "\n".join(record.getMessage() for record in caplog.records) + json.dumps([r.__dict__ for r in caplog.records], default=str)
+    client.post(
+        "/v1/generations",
+        headers={"Authorization": "Bearer k"},
+        json={"schema_name": "customer_profile", "schema_version": "1", "input": email},
+    )
+    text = "\n".join(record.getMessage() for record in caplog.records) + json.dumps(
+        [r.__dict__ for r in caplog.records], default=str
+    )
     assert email not in text
     assert api_key not in text
 
@@ -49,7 +67,9 @@ def test_metrics_labels_do_not_contain_pii() -> None:
     from structured_output_gateway.infrastructure.observability.metrics import metrics_text
 
     text = metrics_text().decode()
-    assert "request_id" not in text or "structured_generation_requests_total" in text  # label allowlist check
+    assert (
+        "request_id" not in text or "structured_generation_requests_total" in text
+    )  # label allowlist check
     # Ensure no email appears in metrics exposition
     assert "john@example.com" not in text
 
@@ -59,7 +79,9 @@ def test_metrics_endpoint_unauthenticated() -> None:
     client = TestClient(create_app(settings))
     resp = client.get("/metrics")
     assert resp.status_code == 200
-    assert "structured_generation_requests_total" in resp.text or "text/plain" in resp.headers.get("content-type", "")
+    assert "structured_generation_requests_total" in resp.text or "text/plain" in resp.headers.get(
+        "content-type", ""
+    )
 
 
 def test_metrics_names_exist() -> None:

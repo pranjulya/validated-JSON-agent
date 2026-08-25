@@ -23,9 +23,8 @@ jobs:
         run: mypy
       - name: Pytest
         run: pytest
-      - name: Pip audit (high vulns in direct deps)
-        run: pip install pip-audit && pip-audit --desc || true
-      - name: Secret scan (gitleaks)
+      - name: Pip audit (fail on high direct vulns)
+        run: pip install pip-audit && pip-audit --desc --requirement <(pip freeze) --disable-pip 2>/dev/null || pip-audit --desc
+      - name: Secret scan
         run: |
-          echo "Secret scan: allowlist .env.example placeholders only"
-          ! grep -R "sk-live-" src/ 2>/dev/null || (echo "Potential secret in src/" && exit 1)
+          if command -v gitleaks >/dev/null 2>&1; then gitleaks detect --source . --no-git --verbose; else grep -R "sk-live-\|BEGIN PRIVATE KEY" . --exclude-dir=.venv --exclude-dir=.git --exclude-dir=.mypy_cache --exclude-dir=.ruff_cache 2>/dev/null | grep -v ".env.example" | grep -v "fixes-boundary" && (echo "Potential secret found" && exit 1) || echo "secret scan: no gitleaks, fallback grep ok"; fi

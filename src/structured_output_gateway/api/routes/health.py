@@ -22,6 +22,8 @@ def ready(request: Request) -> JSONResponse:
         except Exception:
             return JSONResponse({"status": "not_ready", "reason": "database"}, status_code=503)
     else:
-        if getattr(settings, "environment", "") == "production" and not getattr(settings, "database_url", ""):
+        if getattr(settings, "environment", "") == "production" and not getattr(
+            settings, "database_url", ""
+        ):
             return JSONResponse({"status": "not_ready", "reason": "database"}, status_code=503)
     return JSONResponse({"status": "ok"})

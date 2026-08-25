@@ -32,7 +32,9 @@ def purge_expired(  # type: ignore[no-untyped-def]
     )
 
     validation_deleted = session.execute(
-        delete(ValidationFailureRow).where(ValidationFailureRow.generation_attempt_id.in_(attempt_ids_subq))
+        delete(ValidationFailureRow).where(
+            ValidationFailureRow.generation_attempt_id.in_(attempt_ids_subq)
+        )
     ).rowcount
 
     attempts_deleted = session.execute(

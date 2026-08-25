@@ -104,7 +104,9 @@ class StructuredGenerationService:
                 usage=None,
             )
 
-        effective_repairs = self._max_validation_repairs if self._max_validation_repairs is not None else 0
+        effective_repairs = (
+            self._max_validation_repairs if self._max_validation_repairs is not None else 0
+        )
         effective_attempts = effective_repairs + 1 if effective_repairs else 1
         deadline = self._clock.now() + timedelta(seconds=self._deadline_seconds)
         budget = RetryBudget(
@@ -150,10 +152,16 @@ class StructuredGenerationService:
             {"role": "user", "content": prompt.user},
         )
 
-        provider_res, provider_outcome, provider_failure, provider_calls_total = _call_provider(initial_messages)
+        provider_res, provider_outcome, provider_failure, provider_calls_total = _call_provider(
+            initial_messages
+        )
 
         if isinstance(provider_outcome, ProviderError):
-            failure = provider_failure if provider_failure is not None else FailureClassifier.classify(provider_outcome)
+            failure = (
+                provider_failure
+                if provider_failure is not None
+                else FailureClassifier.classify(provider_outcome)
+            )
             return GenerationFailure(
                 request_id=request_id,
                 schema_name=command.schema_name,
@@ -169,7 +177,9 @@ class StructuredGenerationService:
         assert isinstance(provider_outcome, ProviderSuccess)
 
         logical_attempts = 1
-        raw_prior = provider_outcome.text or (json.dumps(dict(provider_outcome.payload)) if provider_outcome.payload else "")
+        raw_prior = provider_outcome.text or (
+            json.dumps(dict(provider_outcome.payload)) if provider_outcome.payload else ""
+        )
         last_usage: Usage | None = provider_outcome.usage
         prev_signature: str | None = None
 
@@ -222,7 +232,9 @@ class StructuredGenerationService:
                 budget = budget.with_validation_repair()
             except ValueError:
                 exhausted = Failure.from_code(
-                    FailureCode.VALIDATION_RETRY_EXHAUSTED, cause_code=failure.code, issues=failure.issues
+                    FailureCode.VALIDATION_RETRY_EXHAUSTED,
+                    cause_code=failure.code,
+                    issues=failure.issues,
                 )
                 return GenerationFailure(
                     request_id=request_id,
@@ -266,13 +278,21 @@ class StructuredGenerationService:
                     {"role": "user", "content": repair_prompt.user},
                 )
                 logical_attempts += 1
-                provider_res2, provider_outcome2, provider_failure2, calls2 = _call_provider(messages)
+                provider_res2, provider_outcome2, provider_failure2, calls2 = _call_provider(
+                    messages
+                )
                 provider_calls_total += calls2
 
                 if isinstance(provider_outcome2, ProviderError):
-                    failure2 = provider_failure2 if provider_failure2 is not None else FailureClassifier.classify(provider_outcome2)
+                    failure2 = (
+                        provider_failure2
+                        if provider_failure2 is not None
+                        else FailureClassifier.classify(provider_outcome2)
+                    )
                     exhausted = Failure.from_code(
-                        FailureCode.VALIDATION_RETRY_EXHAUSTED, cause_code=failure2.code, issues=failure2.issues
+                        FailureCode.VALIDATION_RETRY_EXHAUSTED,
+                        cause_code=failure2.code,
+                        issues=failure2.issues,
                     )
                     return GenerationFailure(
                         request_id=request_id,
@@ -285,7 +305,9 @@ class StructuredGenerationService:
                     )
 
                 assert isinstance(provider_outcome2, ProviderSuccess)
-                raw_prior = provider_outcome2.text or (json.dumps(dict(provider_outcome2.payload)) if provider_outcome2.payload else "")
+                raw_prior = provider_outcome2.text or (
+                    json.dumps(dict(provider_outcome2.payload)) if provider_outcome2.payload else ""
+                )
                 last_usage = provider_outcome2.usage
                 try:
                     result2 = run_pipeline(provider_outcome2, definition, command.input)
@@ -316,11 +338,17 @@ class StructuredGenerationService:
                             usage=last_usage,
                         )
 
-                    payload_bytes2, issue_codes2 = _signature_material(provider_outcome2, failure2, issues2)
-                    signature2 = no_progress_signature(payload_bytes=payload_bytes2, issue_codes=issue_codes2)
+                    payload_bytes2, issue_codes2 = _signature_material(
+                        provider_outcome2, failure2, issues2
+                    )
+                    signature2 = no_progress_signature(
+                        payload_bytes=payload_bytes2, issue_codes=issue_codes2
+                    )
                     if signature2 == prev_signature:
                         exhausted = Failure.from_code(
-                            FailureCode.VALIDATION_RETRY_EXHAUSTED, cause_code=failure2.code, issues=failure2.issues
+                            FailureCode.VALIDATION_RETRY_EXHAUSTED,
+                            cause_code=failure2.code,
+                            issues=failure2.issues,
                         )
                         return GenerationFailure(
                             request_id=request_id,
@@ -333,7 +361,10 @@ class StructuredGenerationService:
                         )
                     prev_signature = signature2
 
-                    if RetryPolicy.decide(failure2, budget, self._clock.now()).value != "validation_repair":
+                    if (
+                        RetryPolicy.decide(failure2, budget, self._clock.now()).value
+                        != "validation_repair"
+                    ):
                         return GenerationFailure(
                             request_id=request_id,
                             schema_name=command.schema_name,
@@ -348,7 +379,9 @@ class StructuredGenerationService:
                         budget = budget.with_validation_repair()
                     except ValueError:
                         exhausted = Failure.from_code(
-                            FailureCode.VALIDATION_RETRY_EXHAUSTED, cause_code=failure2.code, issues=failure2.issues
+                            FailureCode.VALIDATION_RETRY_EXHAUSTED,
+                            cause_code=failure2.code,
+                            issues=failure2.issues,
                         )
                         return GenerationFailure(
                             request_id=request_id,
@@ -366,7 +399,9 @@ class StructuredGenerationService:
                     continue
 
             exhausted_final = Failure.from_code(
-                FailureCode.VALIDATION_RETRY_EXHAUSTED, cause_code=failure.code, issues=failure.issues
+                FailureCode.VALIDATION_RETRY_EXHAUSTED,
+                cause_code=failure.code,
+                issues=failure.issues,
             )
             return GenerationFailure(
                 request_id=request_id,
@@ -404,14 +439,18 @@ def _signature_material(
     if failure.code == FailureCode.JSON_PARSE_ERROR:
         raw = getattr(provider_outcome, "text", None) or ""
         if not isinstance(raw, str):
-            raw = str(provider_outcome.payload) if getattr(provider_outcome, "payload", None) else ""
+            raw = (
+                str(provider_outcome.payload) if getattr(provider_outcome, "payload", None) else ""
+            )
         payload_bytes = raw.encode("utf-8")
     else:
         raw_text = getattr(provider_outcome, "text", None)
         raw_payload = getattr(provider_outcome, "payload", None)
         if isinstance(raw_payload, dict):
             try:
-                canonical = json.dumps(dict(raw_payload), sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+                canonical = json.dumps(
+                    dict(raw_payload), sort_keys=True, separators=(",", ":"), ensure_ascii=False
+                )
                 payload_bytes = canonical.encode("utf-8")
             except (TypeError, ValueError):
                 payload_bytes = (raw_text or "").encode("utf-8")
@@ -419,7 +458,9 @@ def _signature_material(
             try:
                 parsed = json.loads(raw_text)
                 if isinstance(parsed, dict):
-                    payload_bytes = json.dumps(parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                    payload_bytes = json.dumps(
+                        parsed, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+                    ).encode("utf-8")
                 else:
                     payload_bytes = raw_text.encode("utf-8")
             except (json.JSONDecodeError, ValueError):
