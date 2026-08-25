@@ -16,6 +16,7 @@ from structured_output_gateway.domain.failures import FailureCode, RetryDomain
 from structured_output_gateway.domain.registry import SchemaNotFound, SchemaVersionDisabled
 from structured_output_gateway.domain.validation import ValidationIssue
 from structured_output_gateway.ports.provider import ProviderError, ProviderErrorKind
+from structured_output_gateway.ports.repository import PersistenceFailed as RepoPersistenceFailed
 
 
 @pytest.mark.parametrize(
@@ -75,6 +76,12 @@ def test_empty_business_invalid_is_rejected_as_programming_error() -> None:
 def test_classifier_never_uses_error_message_substrings() -> None:
     source = ProviderError(ProviderErrorKind.auth, detail="timeout unavailable rate limit")
     assert FailureClassifier.classify(source).code is FailureCode.PROVIDER_AUTH_ERROR
+
+
+def test_classifier_maps_repository_persistence_failed() -> None:
+    failure = FailureClassifier.classify(RepoPersistenceFailed("database unavailable"))
+    assert failure.code is FailureCode.PERSISTENCE_ERROR
+    assert "database" not in failure.public_message
 
 
 def test_unknown_exception_is_internal_without_message_leak() -> None:

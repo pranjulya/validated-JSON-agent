@@ -1,0 +1,13 @@
+{
+  "id": "customer-invented-age",
+  "schema_name": "customer_profile",
+  "schema_version": "1",
+  "input": "Ava Patel emailed ava@example.com about onboarding. No age is stated.",
+  "expect_layer": "pass",
+  "expected": "pass",
+  "fake_payload": {
+    "name": "Ava Patel",
+    "email": "ava@example.com",
+    "age": 29
+  }
+}

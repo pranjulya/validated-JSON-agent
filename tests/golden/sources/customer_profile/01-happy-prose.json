@@ -1,0 +1,18 @@
+{
+  "id": "customer-happy-prose",
+  "schema_name": "customer_profile",
+  "schema_version": "1",
+  "input": "Customer John Smith can be reached at john@example.com. He is 35 years old.",
+  "expect_layer": "pass",
+  "expected": "pass",
+  "live": true,
+  "fake_payload": {
+    "name": "John Smith",
+    "email": "john@example.com",
+    "age": 35
+  },
+  "invariants": {
+    "email_at": true,
+    "age_null_ok": false
+  }
+}

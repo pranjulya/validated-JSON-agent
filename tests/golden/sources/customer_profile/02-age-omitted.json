@@ -1,0 +1,13 @@
+{
+  "id": "customer-age-omitted",
+  "schema_name": "customer_profile",
+  "schema_version": "1",
+  "input": "Please create a profile for Jane Doe, email jane@example.com. Age was not provided.",
+  "expect_layer": "pass",
+  "expected": "pass",
+  "fake_payload": {
+    "name": "Jane Doe",
+    "email": "jane@example.com",
+    "age": null
+  }
+}

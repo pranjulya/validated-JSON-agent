@@ -1,0 +1,15 @@
+{
+  "id": "ticket-happy-prose",
+  "schema_name": "support_ticket",
+  "schema_version": "1",
+  "input": "Billing issue: Payment failed. The customer's card was charged but the subscription remains inactive. Priority high.",
+  "expect_layer": "pass",
+  "expected": "pass",
+  "live": true,
+  "fake_payload": {
+    "title": "Payment failed",
+    "category": "billing",
+    "priority": "high",
+    "description": "The customer's card was charged but the subscription remains inactive."
+  }
+}

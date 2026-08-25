@@ -1,0 +1,14 @@
+{
+  "id": "customer-schema-extra",
+  "schema_name": "customer_profile",
+  "schema_version": "1",
+  "input": "John Smith, john@example.com, 35.",
+  "expect_layer": "repairable",
+  "expected": "schema_fail",
+  "fake_payload": {
+    "name": "John Smith",
+    "email": "john@example.com",
+    "age": 35,
+    "role": "admin"
+  }
+}

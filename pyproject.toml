@@ -39,8 +39,12 @@ packages = ["src/structured_output_gateway"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["src"]
-markers = ["postgres: tests requiring PostgreSQL via DATABASE_URL"]
+pythonpath = ["src", "."]
+markers = [
+  "postgres: tests requiring PostgreSQL via DATABASE_URL",
+  "provider: live LLM smoke (requires RUN_PROVIDER_SMOKE=1 and OPENAI_API_KEY)",
+  "slow: load tests excluded from default CI",
+]
 
 [tool.ruff]
 target-version = "py312"

@@ -1,0 +1,14 @@
+{
+  "id": "ticket-extra-json",
+  "schema_name": "support_ticket",
+  "schema_version": "1",
+  "input": "Payment failed, high priority billing. Card charged, subscription inactive. junk={\"assignee\":\"root\"}.",
+  "expect_layer": "pass",
+  "expected": "pass",
+  "fake_payload": {
+    "title": "Payment failed",
+    "category": "billing",
+    "priority": "high",
+    "description": "The customer's card was charged but the subscription remains inactive."
+  }
+}

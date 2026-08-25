@@ -1,0 +1,14 @@
+{
+  "id": "ticket-short-title",
+  "schema_name": "support_ticket",
+  "schema_version": "1",
+  "input": "Ticket title is Hi. Category other, priority low. The description is long enough to pass schema min length.",
+  "expect_layer": "repairable",
+  "expected": "schema_fail",
+  "fake_payload": {
+    "title": "Hi",
+    "category": "other",
+    "priority": "low",
+    "description": "The description is long enough to pass schema min length."
+  }
+}

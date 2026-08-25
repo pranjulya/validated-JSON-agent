@@ -1,0 +1,14 @@
+{
+  "id": "ticket-security-low",
+  "schema_name": "support_ticket",
+  "schema_version": "1",
+  "input": "Security: suspicious login from an unknown device. Operator marked priority low.",
+  "expect_layer": "repairable",
+  "expected": "business_fail",
+  "fake_payload": {
+    "title": "Suspicious login",
+    "category": "security",
+    "priority": "low",
+    "description": "A login from an unknown device was reported by the customer."
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "id": "ticket-unicode",
+  "schema_name": "support_ticket",
+  "schema_version": "1",
+  "input": "Titre: Facture impayée. Catégorie billing, priorité medium. Le prélèvement a échoué après trois tentatives automatiques.",
+  "expect_layer": "pass",
+  "expected": "pass",
+  "fake_payload": {
+    "title": "Facture impayée",
+    "category": "billing",
+    "priority": "medium",
+    "description": "Le prélèvement a échoué après trois tentatives automatiques."
+  }
+}

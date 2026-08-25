@@ -1,0 +1,14 @@
+{
+  "id": "ticket-security-urgent",
+  "schema_name": "support_ticket",
+  "schema_version": "1",
+  "input": "Security incident: suspicious login from an unknown device. Treat as urgent.",
+  "expect_layer": "pass",
+  "expected": "pass",
+  "fake_payload": {
+    "title": "Suspicious login",
+    "category": "security",
+    "priority": "urgent",
+    "description": "A login from an unknown device was reported by the customer."
+  }
+}

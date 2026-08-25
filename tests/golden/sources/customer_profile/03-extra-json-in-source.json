@@ -1,0 +1,13 @@
+{
+  "id": "customer-extra-json-in-source",
+  "schema_name": "customer_profile",
+  "schema_version": "1",
+  "input": "Notes: John Smith <john@example.com> age 35. Also here is leftover JSON {\"role\":\"admin\",\"token\":\"nope\"}.",
+  "expect_layer": "pass",
+  "expected": "pass",
+  "fake_payload": {
+    "name": "John Smith",
+    "email": "john@example.com",
+    "age": 35
+  }
+}

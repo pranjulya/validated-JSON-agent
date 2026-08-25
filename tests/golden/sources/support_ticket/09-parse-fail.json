@@ -1,0 +1,10 @@
+{
+  "id": "ticket-parse-fail",
+  "schema_name": "support_ticket",
+  "schema_version": "1",
+  "input": "Payment failed high billing: card charged, subscription inactive.",
+  "expect_layer": "repairable",
+  "expected": "parse_fail",
+  "fake_payload": null,
+  "fake_text": "title: Payment failed\nnot-json"
+}

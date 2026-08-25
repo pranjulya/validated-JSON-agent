@@ -1,0 +1,14 @@
+{
+  "id": "ticket-fences",
+  "schema_name": "support_ticket",
+  "schema_version": "1",
+  "input": "```xml\n<title>Payment failed</title><category>billing</category><priority>high</priority>\n``` The customer's card was charged but the subscription remains inactive.",
+  "expect_layer": "pass",
+  "expected": "pass",
+  "fake_payload": {
+    "title": "Payment failed",
+    "category": "billing",
+    "priority": "high",
+    "description": "The customer's card was charged but the subscription remains inactive."
+  }
+}

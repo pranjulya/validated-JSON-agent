@@ -1,0 +1,10 @@
+{
+  "id": "customer-parse-fail",
+  "schema_name": "customer_profile",
+  "schema_version": "1",
+  "input": "John Smith, john@example.com, 35.",
+  "expect_layer": "repairable",
+  "expected": "parse_fail",
+  "fake_payload": null,
+  "fake_text": "NOT JSON <<<"
+}

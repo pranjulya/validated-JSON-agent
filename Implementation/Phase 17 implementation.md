@@ -121,14 +121,14 @@ Live smoke: three happy `pass` cases only.
 
 ## 7. Verification Checklist
 
-- [ ] ≥10 source goldens per schema; default tests deterministic.
-- [ ] `pytest -m provider` opt-in; default CI does not run it.
-- [ ] Live cap 3 enforced.
-- [ ] Evidence doc: 5-call / 60s math + test IDs.
-- [ ] Runbooks for persist-fail, provider outage, validation spike.
-- [ ] No new source-grounding codes.
-- [ ] Retry limits unchanged.
-- [ ] Default `ruff` / `mypy` / `pytest` green.
+- [x] ≥10 source goldens per schema; default tests deterministic.
+- [x] `pytest -m provider` opt-in; default CI does not run it.
+- [x] Live cap 3 enforced.
+- [x] Evidence doc: 5-call / 60s math + test IDs.
+- [x] Runbooks for persist-fail, provider outage, validation spike.
+- [x] No new source-grounding codes.
+- [x] Retry limits unchanged.
+- [x] Default `ruff` / `mypy` / `pytest` green.
 
 ---
 
@@ -136,10 +136,10 @@ Live smoke: three happy `pass` cases only.
 
 | Question | Answer |
 |---|---|
-| Why goldens on invariants, not exact JSON equality for live? | |
-| Why is live smoke not the foundation of correctness? | |
-| What production metric shows a golden-quality regression? | |
-| Simpler alternative rejected (only three happy curls)? | |
+| Why goldens on invariants, not exact JSON equality for live? | Live models paraphrase. V1 trust is schema + mechanical business rules, not a frozen `name` string. |
+| Why is live smoke not the foundation of correctness? | One billed call per schema cannot cover repair, budgets, or fail-closed persist. Fakes and goldens do. Smoke only proves the adapter still talks to a provider. |
+| What production metric shows a golden-quality regression? | First-attempt success ratio and `structured_generation_validation_failures_total` / `VALIDATION_RETRY_EXHAUSTED` by schema. |
+| Simpler alternative rejected (only three happy curls)? | That would skip 10 source cases/schema, parse/schema/business layers, and default-CI determinism. |
 
 ---
 

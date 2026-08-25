@@ -1,0 +1,24 @@
+{
+  "id": "invoice-extra-json",
+  "schema_name": "invoice_extraction",
+  "schema_version": "1",
+  "input": "INV-101 2026-08-14 USD consulting 2@100=200 tax 45.90 total 245.90 plus stray {\"discount\":999}.",
+  "expect_layer": "pass",
+  "expected": "pass",
+  "fake_payload": {
+    "invoice_number": "INV-101",
+    "invoice_date": "2026-08-14",
+    "currency": "USD",
+    "line_items": [
+      {
+        "description": "Consulting",
+        "quantity": "2",
+        "unit_price": "100.00",
+        "line_total": "200.00"
+      }
+    ],
+    "subtotal": "200.00",
+    "tax": "45.90",
+    "total": "245.90"
+  }
+}

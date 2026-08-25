@@ -1,0 +1,13 @@
+{
+  "id": "customer-unicode",
+  "schema_name": "customer_profile",
+  "schema_version": "1",
+  "input": "José García (jose@example.com) tiene 41 años.",
+  "expect_layer": "pass",
+  "expected": "pass",
+  "fake_payload": {
+    "name": "José García",
+    "email": "jose@example.com",
+    "age": 41
+  }
+}

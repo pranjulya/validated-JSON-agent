@@ -11,6 +11,7 @@ from structured_output_gateway.domain.parsing import ParseFailed
 from structured_output_gateway.domain.registry import SchemaNotFound, SchemaVersionDisabled
 from structured_output_gateway.domain.validation import SchemaRepairIssue, ValidationIssue
 from structured_output_gateway.ports.provider import ProviderError, ProviderErrorKind
+from structured_output_gateway.ports.repository import PersistenceFailed as RepoPersistenceFailed
 
 __all__ = [
     "AuthFailed",
@@ -103,7 +104,7 @@ class FailureClassifier:
             )
         if isinstance(source, DeadlineExceeded):
             return Failure.from_code(FailureCode.DEADLINE_EXCEEDED)
-        if isinstance(source, PersistenceFailed):
+        if isinstance(source, (PersistenceFailed, RepoPersistenceFailed)):
             return Failure.from_code(FailureCode.PERSISTENCE_ERROR)
         if isinstance(source, AuthFailed):
             return Failure.from_code(FailureCode.AUTHENTICATION_FAILED)

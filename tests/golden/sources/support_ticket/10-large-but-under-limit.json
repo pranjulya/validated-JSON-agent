@@ -1,0 +1,14 @@
+{
+  "id": "ticket-large-input",
+  "schema_name": "support_ticket",
+  "schema_version": "1",
+  "input": "Billing, high, Payment failed. The customer's card was charged but the subscription remains inactive. note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note ",
+  "expect_layer": "pass",
+  "expected": "pass",
+  "fake_payload": {
+    "title": "Payment failed",
+    "category": "billing",
+    "priority": "high",
+    "description": "The customer's card was charged but the subscription remains inactive."
+  }
+}

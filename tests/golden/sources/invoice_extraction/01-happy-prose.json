@@ -1,0 +1,25 @@
+{
+  "id": "invoice-happy-prose",
+  "schema_name": "invoice_extraction",
+  "schema_version": "1",
+  "input": "Invoice INV-101 dated 2026-08-14. USD. 2 x Consulting at 100.00 = 200.00. Tax 45.90. Total 245.90.",
+  "expect_layer": "pass",
+  "expected": "pass",
+  "live": true,
+  "fake_payload": {
+    "invoice_number": "INV-101",
+    "invoice_date": "2026-08-14",
+    "currency": "USD",
+    "line_items": [
+      {
+        "description": "Consulting",
+        "quantity": "2",
+        "unit_price": "100.00",
+        "line_total": "200.00"
+      }
+    ],
+    "subtotal": "200.00",
+    "tax": "45.90",
+    "total": "245.90"
+  }
+}

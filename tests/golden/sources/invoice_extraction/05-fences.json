@@ -1,0 +1,24 @@
+{
+  "id": "invoice-fences",
+  "schema_name": "invoice_extraction",
+  "schema_version": "1",
+  "input": "```\nINV-101 / 2026-08-14 / USD / Consulting 2 x 100.00 = 200.00 / tax 45.90 / total 245.90\n```",
+  "expect_layer": "pass",
+  "expected": "pass",
+  "fake_payload": {
+    "invoice_number": "INV-101",
+    "invoice_date": "2026-08-14",
+    "currency": "USD",
+    "line_items": [
+      {
+        "description": "Consulting",
+        "quantity": "2",
+        "unit_price": "100.00",
+        "line_total": "200.00"
+      }
+    ],
+    "subtotal": "200.00",
+    "tax": "45.90",
+    "total": "245.90"
+  }
+}
