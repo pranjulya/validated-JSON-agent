@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     @field_validator("schema_allowlist", mode="before")
     @classmethod
     def _parse_schema_allowlist(cls, value: object) -> object:
+        # Unset / empty means "no allowlist" (open). Anything explicitly
+        # provided must parse as a JSON object; invalid config fails closed
+        # at startup rather than silently degrading to allow-everything.
         if value is None or value == "":
             return {}
         if isinstance(value, str):
@@ -75,14 +78,17 @@ class Settings(BaseSettings):
 
             try:
                 parsed = _json.loads(raw)
-                if isinstance(parsed, dict):
-                    return parsed
-            except Exception:
-                pass
-            return {}
+            except Exception as exc:
+                msg = f"GATEWAY_SCHEMA_ALLOWLIST is not valid JSON: {exc}"
+                raise ValueError(msg) from exc
+            if not isinstance(parsed, dict):
+                msg = "GATEWAY_SCHEMA_ALLOWLIST must be a JSON object keyed by API key"
+                raise ValueError(msg)
+            return parsed
         if isinstance(value, dict):
             return value
-        return {}
+        msg = "GATEWAY_SCHEMA_ALLOWLIST must be a JSON object or unset"
+        raise ValueError(msg)
 
     @field_validator("cors_origins", mode="before")
     @classmethod
@@ -106,10 +112,10 @@ class Settings(BaseSettings):
                 text = str(item).strip()
                 if text:
                     parts.append(text)
-            return tuple(parts)
+            return tuple(dict.fromkeys(parts))
         if isinstance(value, str):
             raw = [part.strip() for part in value.split(",")]
-            return tuple(part for part in raw if part)
+            return tuple(dict.fromkeys(part for part in raw if part))
         msg = "api_keys must be a comma-separated string or sequence"
         raise ValueError(msg)
 

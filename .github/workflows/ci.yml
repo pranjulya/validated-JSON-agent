@@ -23,8 +23,26 @@ jobs:
         run: mypy
       - name: Pytest
         run: pytest
-      - name: Pip audit (fail on high direct vulns)
-        run: pip install pip-audit && pip-audit --desc --requirement <(pip freeze) --disable-pip 2>/dev/null || pip-audit --desc
+      - name: Dependency audit
+        # Fail the build on known vulnerabilities. No `||` fallback that would
+        # mask a first-run failure; the scan must exit non-zero on findings.
+        run: |
+          pip install pip-audit
+          pip-audit --desc --requirement <(pip freeze) --disable-pip
+      - name: SBOM (optional)
+        # Non-blocking: emits a CycloneDX SBOM artifact when pip-audit supports
+        # it. Optional per the hardening plan; never gates the build.
+        continue-on-error: true
+        run: |
+          pip install pip-audit
+          pip-audit --format cyclonedx-json --output sbom.json || true
       - name: Secret scan
         run: |
-          if command -v gitleaks >/dev/null 2>&1; then gitleaks detect --source . --no-git --verbose; else grep -R "sk-live-\|BEGIN PRIVATE KEY" . --exclude-dir=.venv --exclude-dir=.git --exclude-dir=.mypy_cache --exclude-dir=.ruff_cache 2>/dev/null | grep -v ".env.example" | grep -v "fixes-boundary" && (echo "Potential secret found" && exit 1) || echo "secret scan: no gitleaks, fallback grep ok"; fi
+          # Prefer gitleaks when available; install a pinned release in CI so the
+          # gate is real rather than the weak fallback grep.
+          if ! command -v gitleaks >/dev/null 2>&1; then
+            curl -sSL https://github.com/gitleaks/gitleaks/releases/download/v8.18.4/gitleaks_8.18.4_linux_x64.tar.gz -o /tmp/gitleaks.tar.gz
+            tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+            sudo mv /tmp/gitleaks /usr/local/bin/gitleaks
+          fi
+          gitleaks detect --source . --no-git --redact --verbose

@@ -91,7 +91,10 @@ def test_allowlist_forbidden() -> None:
     from structured_output_gateway.ports.provider import LLMProvider, ProviderSuccess, Usage
 
     class _Fake(LLMProvider):
+        calls = 0
+
         def generate(self, request):  # type: ignore[no-untyped-def]
+            _Fake.calls += 1
             return ProviderSuccess(
                 payload={"name": "A", "email": "a@b.co", "age": 1},
                 text=None,
@@ -115,8 +118,9 @@ def test_allowlist_forbidden() -> None:
         _env_file=None,
         schema_allowlist={"k": ("customer_profile:1",)},
     )
+    fake = _Fake()
     svc = StructuredGenerationService(
-        registry=build_default_registry(), provider=_Fake(), clock=_Clock(), id_factory=_Ids()
+        registry=build_default_registry(), provider=fake, clock=_Clock(), id_factory=_Ids()
     )
     client = TestClient(create_app(settings, generation_service=svc))
     # Allowed schema
@@ -128,12 +132,58 @@ def test_allowlist_forbidden() -> None:
         ).status_code
         == 200
     )
-    # Disallowed schema
-    assert (
-        client.post(
-            "/v1/generations",
-            headers={"Authorization": "Bearer k"},
-            json={"schema_name": "invoice_extraction", "schema_version": "1", "input": "hi"},
-        ).status_code
-        == 403
+    # Disallowed schema: must be the catalog FORBIDDEN envelope and must NOT
+    # have invoked the provider (allowlist is enforced before generation).
+    resp = client.post(
+        "/v1/generations",
+        headers={"Authorization": "Bearer k"},
+        json={"schema_name": "invoice_extraction", "schema_version": "1", "input": "hi"},
     )
+    assert resp.status_code == 403
+    body = resp.json()
+    assert body["error"]["code"] == "FORBIDDEN"
+    assert fake.calls == 1  # only the allowed customer_profile call happened
+
+
+def test_v1_response_headers() -> None:
+    settings = Settings(environment="test", api_keys=("k",), _env_file=None)
+    client = TestClient(create_app(settings))
+    resp = client.post(
+        "/v1/generations",
+        headers={"Authorization": "Bearer k"},
+        json={"schema_name": "customer_profile", "schema_version": "1", "input": "hi"},
+    )
+    # Security headers and a stable request id must be present on /v1 responses;
+    # the client's Authorization header must never be echoed back.
+    assert resp.headers.get("X-Content-Type-Options") == "nosniff"
+    assert resp.headers.get("X-Frame-Options") == "DENY"
+    assert "X-Request-ID" in resp.headers
+    assert "Authorization" not in resp.headers
+
+
+def test_cors_applied_when_configured() -> None:
+    settings = Settings(
+        environment="test",
+        api_keys=("k",),
+        _env_file=None,
+        cors_origins=("https://app.example.com",),
+    )
+    client = TestClient(create_app(settings))
+    resp = client.options(
+        "/v1/generations",
+        headers={
+            "Origin": "https://app.example.com",
+            "Access-Control-Request-Method": "POST",
+        },
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get("Access-Control-Allow-Origin") == "https://app.example.com"
+    # Never echo credentials; only the documented request headers.
+    assert resp.headers.get("Access-Control-Allow-Credentials") != "true"
+
+
+def test_cors_absent_when_unset() -> None:
+    settings = Settings(environment="test", api_keys=("k",), _env_file=None)
+    client = TestClient(create_app(settings))
+    resp = client.get("/health/live", headers={"Origin": "https://evil.example.com"})
+    assert "Access-Control-Allow-Origin" not in resp.headers

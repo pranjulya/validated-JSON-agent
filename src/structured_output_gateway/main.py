@@ -3,6 +3,7 @@ from __future__ import annotations
 import uuid
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 
 from structured_output_gateway.api.auth import install_auth_error_handler
 from structured_output_gateway.api.errors import install_error_handlers
@@ -112,6 +113,17 @@ def create_app(
         app.state.idempotency_encryption_key = None
     app.state.rate_limiter = RateLimiter(per_minute=resolved.rate_limit_per_minute)
     app.state.concurrency_limiter = ConcurrencyLimiter(max_concurrency=resolved.max_concurrency)
+    # CORS is opt-in and secure by default: only mounted when an operator sets
+    # GATEWAY_CORS_ORIGINS. Never echo credentials; no wildcard allow.
+    if resolved.cors_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(resolved.cors_origins),
+            allow_methods=["GET", "POST"],
+            allow_headers=["Authorization", "Content-Type", "Idempotency-Key", "X-Correlation-ID"],
+            allow_credentials=False,
+            max_age=600,
+        )
     # Logging: JSON formatter on gateway logger
     import logging as _logging
 

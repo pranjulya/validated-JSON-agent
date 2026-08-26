@@ -1,0 +1,18 @@
+# Gitleaks configuration for repository-wide secret scanning in CI.
+# Extends the upstream default rules and allows vendored/generated paths
+# plus documented benign fixtures so the gate is real, not noisy.
+
+title = "structured-output-gateway"
+
+[extend]
+useDefault = true
+
+[[path]]
+description = "Skip vendored, cache, and build directories"
+path = '''(?i)(?:\.venv|\.git|\.mypy_cache|\.ruff_cache|node_modules|dist|build)(?:/|$)'''
+action = "allow"
+
+[[path]]
+description = "Skip boundary-doc and example fixtures with benign patterns"
+path = '''(?i)(?:fixes-boundary\.md|tests/fixtures|tests/golden|\.env\.example)(?:/|$)'''
+action = "allow"

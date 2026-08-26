@@ -46,6 +46,17 @@ def test_gateway_api_keys_environment_populates_allowlist(
     assert settings.api_keys == ("a", "b")
 
 
+def test_api_keys_collapse_duplicates(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GATEWAY_API_KEYS", "a, a, b, a")
+    settings = Settings(_env_file=None)
+    assert settings.api_keys == ("a", "b")
+
+
+def test_api_keys_collapse_duplicates_from_sequence() -> None:
+    settings = Settings(api_keys=("a", "b", "a", "b"), _env_file=None)
+    assert settings.api_keys == ("a", "b")
+
+
 def test_openai_api_key_from_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     settings = Settings(_env_file=None)
@@ -59,6 +70,31 @@ def test_model_aliases_parse_from_string(monkeypatch: pytest.MonkeyPatch) -> Non
         "default": "gpt-4o-mini",
         "fast": "gpt-4o-mini",
     }
+
+
+def test_schema_allowlist_invalid_json_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A malformed allowlist must not silently become the open "{}" sentinel.
+    monkeypatch.setenv("GATEWAY_SCHEMA_ALLOWLIST", '{"k": ["customer_profile:1"]')
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_schema_allowlist_non_object_json_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GATEWAY_SCHEMA_ALLOWLIST", '["customer_profile:1"]')
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_schema_allowlist_valid_object_parsed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GATEWAY_SCHEMA_ALLOWLIST", '{"secret-key": ["customer_profile:1"]}')
+    settings = Settings(_env_file=None)
+    assert dict(settings.schema_allowlist) == {"secret-key": ("customer_profile:1",)}
+
+
+def test_schema_allowlist_unset_is_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GATEWAY_SCHEMA_ALLOWLIST", raising=False)
+    settings = Settings(_env_file=None)
+    assert settings.schema_allowlist == {}
 
 
 def test_empty_provider_key_is_allowed() -> None:
