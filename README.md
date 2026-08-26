@@ -94,5 +94,6 @@ Content-free JSON logs (`_DENYLIST` drops raw input/output, `Authorization`, `Id
 
 ## Further docs
 
+- Handoff: [`docs/handoff.md`](docs/handoff.md) — Backlog (post-V1): [`docs/v2-backlog.md`](docs/v2-backlog.md) — V1 non-goals / V2 — DoD: [`docs/v1-definition-of-done.md`](docs/v1-definition-of-done.md)
 - API: [`docs/api/examples.md`](docs/api/examples.md) — ADRs: [`docs/decisions/README.md`](docs/decisions/README.md) — Operations: [`docs/operations/README.md`](docs/operations/README.md) — Demo: [`docs/demo/script.md`](docs/demo/script.md)
 - Learning notes: [`Learning/`](Learning/README.md) — Interview Q&A: [`Learning/interview/questions-and-answers.md`](Learning/interview/questions-and-answers.md)
