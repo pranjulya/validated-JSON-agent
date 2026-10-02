@@ -1,6 +1,6 @@
 # 🛡️ Resilient Structured Output Gateway
 
-[![CI Pipeline](https://github.com/pranjulyabajpai/validated-JSON-Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/pranjulyabajpai/validated-JSON-Agent/actions)
+[![CI Pipeline](https://github.com/pranjulya/validated-JSON-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/pranjulya/validated-JSON-agent/actions)
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/release/python-3120/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115+-009688.svg?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
 [![Pydantic v2](https://img.shields.io/badge/Pydantic-v2.8+-e92063.svg?logo=pydantic&logoColor=white)](https://docs.pydantic.dev/)
@@ -137,7 +137,7 @@ Requires **Python 3.12+**. Using [`uv`](https://github.com/astral-sh/uv) is reco
 
 ```bash
 # Clone the repository
-git clone https://github.com/pranjulyabajpai/validated-JSON-Agent.git
+git clone https://github.com/pranjulya/validated-JSON-agent.git
 cd validated-JSON-Agent
 
 # Set up virtual environment and install dependencies
