@@ -3,8 +3,8 @@
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import delete, select, text, update
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 
 from structured_output_gateway.domain.failures import FailureCode
 from structured_output_gateway.domain.types import (
@@ -14,6 +14,7 @@ from structured_output_gateway.domain.types import (
     UsageMetrics,
 )
 from structured_output_gateway.infrastructure.persistence.models import (
+    Base,
     GenerationAttemptModel,
     GenerationRequestModel,
     IdempotencyRecordModel,
@@ -24,6 +25,15 @@ from structured_output_gateway.ports.repository import (
     GenerationRepositoryPort,
     IdempotencyRecord,
 )
+
+
+def _naive_utc(value: datetime) -> datetime:
+    """Columns are timezone-naive UTC; PostgreSQL rejects aware datetimes for them."""
+    return value.astimezone(UTC).replace(tzinfo=None) if value.tzinfo else value
+
+
+def _now_naive_utc() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
 
 
 class InMemoryGenerationRepository(GenerationRepositoryPort):
@@ -109,60 +119,80 @@ class InMemoryGenerationRepository(GenerationRepositoryPort):
 
 
 class SQLAlchemyGenerationRepository(GenerationRepositoryPort):
-    """Production database repository using SQLAlchemy async sessions."""
+    """Durable repository (SQLite or PostgreSQL); one short-lived session per operation."""
 
-    def __init__(self, session: AsyncSession) -> None:
-        self._session = session
+    def __init__(self, engine: AsyncEngine) -> None:
+        self._engine = engine
+        self._sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    @classmethod
+    def from_url(cls, database_url: str) -> "SQLAlchemyGenerationRepository":
+        return cls(create_async_engine(database_url, pool_pre_ping=True))
+
+    async def initialize(self) -> None:
+        """Create tables if they do not exist."""
+        async with self._engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+    async def ping(self) -> None:
+        async with self._engine.connect() as conn:
+            await conn.execute(text("SELECT 1"))
+
+    async def dispose(self) -> None:
+        await self._engine.dispose()
 
     async def record_request_received(
         self,
         command: GenerationCommand,
         input_fingerprint: str,
     ) -> None:
-        model = GenerationRequestModel(
-            request_id=command.request_id,
-            client_id=command.client_id,
-            schema_name=command.schema_name,
-            schema_version=command.schema_version,
-            provider_alias=command.provider_alias,
-            model_alias=command.model_alias,
-            input_fingerprint=input_fingerprint,
-            status="RECEIVED",
-        )
-        self._session.add(model)
-        await self._session.commit()
+        async with self._sessions() as session:
+            session.add(
+                GenerationRequestModel(
+                    request_id=command.request_id,
+                    client_id=command.client_id,
+                    schema_name=command.schema_name,
+                    schema_version=command.schema_version,
+                    provider_alias=command.provider_alias,
+                    model_alias=command.model_alias,
+                    input_fingerprint=input_fingerprint,
+                    status="RECEIVED",
+                )
+            )
+            await session.commit()
 
     async def record_attempt(self, attempt: AttemptRecord) -> None:
-        model = GenerationAttemptModel(
-            request_id=attempt.request_id,
-            logical_attempt_number=attempt.logical_attempt_number,
-            provider_call_number=attempt.provider_call_number,
-            attempt_kind=attempt.attempt_kind.value,
-            provider_request_id=attempt.provider_request_id,
-            finish_reason=attempt.finish_reason,
-            failure_code=attempt.failure_code.value if attempt.failure_code else None,
-            retry_disposition=attempt.retry_disposition.value,
-            input_tokens=attempt.usage.input_tokens,
-            output_tokens=attempt.usage.output_tokens,
-            latency_ms=int(attempt.usage.latency_ms),
-            started_at=attempt.started_at,
-            completed_at=attempt.completed_at,
-        )
-        self._session.add(model)
-        await self._session.flush()
-
-        for issue in attempt.issues:
-            failure_row = ValidationFailureModel(
-                attempt_id=model.id,
-                layer=issue.layer,
-                issue_code=issue.code,
-                field_path=issue.path,
-                safe_message=issue.message,
-                repairable=issue.repairable,
+        async with self._sessions() as session:
+            model = GenerationAttemptModel(
+                request_id=attempt.request_id,
+                logical_attempt_number=attempt.logical_attempt_number,
+                provider_call_number=attempt.provider_call_number,
+                attempt_kind=attempt.attempt_kind.value,
+                provider_request_id=attempt.provider_request_id,
+                finish_reason=attempt.finish_reason,
+                failure_code=attempt.failure_code.value if attempt.failure_code else None,
+                retry_disposition=attempt.retry_disposition.value,
+                input_tokens=attempt.usage.input_tokens,
+                output_tokens=attempt.usage.output_tokens,
+                latency_ms=int(attempt.usage.latency_ms),
+                started_at=_naive_utc(attempt.started_at),
+                completed_at=_naive_utc(attempt.completed_at),
             )
-            self._session.add(failure_row)
+            session.add(model)
+            await session.flush()
 
-        await self._session.commit()
+            for issue in attempt.issues:
+                session.add(
+                    ValidationFailureModel(
+                        attempt_id=model.id,
+                        layer=issue.layer,
+                        issue_code=issue.code,
+                        field_path=issue.path,
+                        safe_message=issue.message,
+                        repairable=issue.repairable,
+                    )
+                )
+            await session.commit()
 
     async def complete_success(
         self,
@@ -170,23 +200,7 @@ class SQLAlchemyGenerationRepository(GenerationRepositoryPort):
         metadata: GenerationMetadata,
         usage: UsageMetrics,
     ) -> None:
-        stmt = (
-            update(GenerationRequestModel)
-            .where(GenerationRequestModel.request_id == request_id)
-            .values(
-                status="SUCCEEDED",
-                logical_attempt_count=metadata.logical_attempts,
-                provider_call_count=metadata.provider_calls,
-                validation_retry_count=metadata.validation_retries,
-                provider_retry_count=metadata.provider_retries,
-                input_tokens_total=usage.input_tokens,
-                output_tokens_total=usage.output_tokens,
-                latency_ms=int(usage.latency_ms),
-                completed_at=datetime.utcnow(),
-            )
-        )
-        await self._session.execute(stmt)
-        await self._session.commit()
+        await self._complete(request_id, "SUCCEEDED", None, metadata, usage)
 
     async def complete_failure(
         self,
@@ -195,12 +209,22 @@ class SQLAlchemyGenerationRepository(GenerationRepositoryPort):
         metadata: GenerationMetadata,
         usage: UsageMetrics,
     ) -> None:
+        await self._complete(request_id, "FAILED", terminal_failure_code.value, metadata, usage)
+
+    async def _complete(
+        self,
+        request_id: str,
+        status: str,
+        failure_code: str | None,
+        metadata: GenerationMetadata,
+        usage: UsageMetrics,
+    ) -> None:
         stmt = (
             update(GenerationRequestModel)
             .where(GenerationRequestModel.request_id == request_id)
             .values(
-                status="FAILED",
-                terminal_failure_code=terminal_failure_code.value,
+                status=status,
+                terminal_failure_code=failure_code,
                 logical_attempt_count=metadata.logical_attempts,
                 provider_call_count=metadata.provider_calls,
                 validation_retry_count=metadata.validation_retries,
@@ -208,11 +232,12 @@ class SQLAlchemyGenerationRepository(GenerationRepositoryPort):
                 input_tokens_total=usage.input_tokens,
                 output_tokens_total=usage.output_tokens,
                 latency_ms=int(usage.latency_ms),
-                completed_at=datetime.utcnow(),
+                completed_at=_now_naive_utc(),
             )
         )
-        await self._session.execute(stmt)
-        await self._session.commit()
+        async with self._sessions() as session:
+            await session.execute(stmt)
+            await session.commit()
 
     async def get_idempotency_record(
         self,
@@ -222,10 +247,10 @@ class SQLAlchemyGenerationRepository(GenerationRepositoryPort):
         stmt = select(IdempotencyRecordModel).where(
             IdempotencyRecordModel.client_id == client_id,
             IdempotencyRecordModel.idempotency_key_hash == idempotency_key_hash,
-            IdempotencyRecordModel.expires_at > datetime.utcnow(),
+            IdempotencyRecordModel.expires_at > _now_naive_utc(),
         )
-        result = await self._session.execute(stmt)
-        row = result.scalars().first()
+        async with self._sessions() as session:
+            row = (await session.execute(stmt)).scalars().first()
         if not row:
             return None
         return IdempotencyRecord(
@@ -234,17 +259,25 @@ class SQLAlchemyGenerationRepository(GenerationRepositoryPort):
             request_hash=row.request_hash,
             status=row.status,
             encrypted_response=row.encrypted_response,
-            expires_at=row.expires_at,
+            expires_at=row.expires_at.replace(tzinfo=UTC),
         )
 
     async def save_idempotency_record(self, record: IdempotencyRecord) -> None:
-        model = IdempotencyRecordModel(
-            client_id=record.client_id,
-            idempotency_key_hash=record.idempotency_key_hash,
-            request_hash=record.request_hash,
-            status=record.status,
-            encrypted_response=record.encrypted_response,
-            expires_at=record.expires_at,
-        )
-        self._session.add(model)
-        await self._session.commit()
+        async with self._sessions() as session:
+            await session.execute(
+                delete(IdempotencyRecordModel).where(
+                    IdempotencyRecordModel.client_id == record.client_id,
+                    IdempotencyRecordModel.idempotency_key_hash == record.idempotency_key_hash,
+                )
+            )
+            session.add(
+                IdempotencyRecordModel(
+                    client_id=record.client_id,
+                    idempotency_key_hash=record.idempotency_key_hash,
+                    request_hash=record.request_hash,
+                    status=record.status,
+                    encrypted_response=record.encrypted_response,
+                    expires_at=_naive_utc(record.expires_at),
+                )
+            )
+            await session.commit()

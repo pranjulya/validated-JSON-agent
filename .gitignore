@@ -47,3 +47,4 @@ coverage.xml
 *.swo
 .DS_Store
 .superpowers/
+gateway.db*
