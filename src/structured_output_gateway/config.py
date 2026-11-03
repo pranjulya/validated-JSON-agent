@@ -1,7 +1,9 @@
 """Typed application configuration."""
 
+from typing import Annotated
+
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class AppSettings(BaseSettings):
@@ -20,7 +22,9 @@ class AppSettings(BaseSettings):
     port: int = Field(default=8000)
 
     # Authentication & Security
-    api_keys: list[str] = Field(
+    # NoDecode: accept the documented comma-separated form (API_KEYS=a,b) instead of
+    # pydantic-settings' default JSON decoding, which crashed startup.
+    api_keys: Annotated[list[str], NoDecode] = Field(
         default=["sk-gateway-demo-key-12345", "sk-gateway-prod-key-67890"],
         description="Allowlist of valid static Bearer API keys",
     )
