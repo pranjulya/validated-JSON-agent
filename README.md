@@ -407,7 +407,13 @@ docker compose up --build -d
 Verify the containerized deployment:
 ```bash
 curl http://localhost:8000/health/ready
+# {"status":"ready",...,"persistence":"sql","database":"connected"}
 ```
+
+Persistence is selected by `DATABASE_URL`: the default `sqlite+aiosqlite:///:memory:` keeps audit
+metadata in process memory (`"persistence":"in_memory"`); any other async URL (the compose stack uses
+Postgres) stores it through the SQLAlchemy repository, and readiness probes the database. Compose
+publishes Postgres on host port `5433` so it does not clash with a local Postgres on `5432`.
 
 ---
 

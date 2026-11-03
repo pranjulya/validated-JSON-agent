@@ -182,7 +182,7 @@ class SQLAlchemyGenerationRepository(GenerationRepositoryPort):
                 input_tokens_total=usage.input_tokens,
                 output_tokens_total=usage.output_tokens,
                 latency_ms=int(usage.latency_ms),
-                completed_at=datetime.utcnow(),
+                completed_at=datetime.now(UTC),
             )
         )
         await self._session.execute(stmt)
@@ -208,7 +208,7 @@ class SQLAlchemyGenerationRepository(GenerationRepositoryPort):
                 input_tokens_total=usage.input_tokens,
                 output_tokens_total=usage.output_tokens,
                 latency_ms=int(usage.latency_ms),
-                completed_at=datetime.utcnow(),
+                completed_at=datetime.now(UTC),
             )
         )
         await self._session.execute(stmt)
@@ -222,7 +222,7 @@ class SQLAlchemyGenerationRepository(GenerationRepositoryPort):
         stmt = select(IdempotencyRecordModel).where(
             IdempotencyRecordModel.client_id == client_id,
             IdempotencyRecordModel.idempotency_key_hash == idempotency_key_hash,
-            IdempotencyRecordModel.expires_at > datetime.utcnow(),
+            IdempotencyRecordModel.expires_at > datetime.now(UTC),
         )
         result = await self._session.execute(stmt)
         row = result.scalars().first()

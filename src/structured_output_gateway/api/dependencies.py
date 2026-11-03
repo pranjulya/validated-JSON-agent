@@ -1,12 +1,19 @@
 """FastAPI dependency injection providers."""
 
+from collections.abc import AsyncGenerator
+
 from fastapi import Header
 
 from structured_output_gateway.config import AppSettings
 from structured_output_gateway.domain.failures import FailureCode, GatewayError
 from structured_output_gateway.domain.registry import SchemaRegistry, create_default_registry
+from structured_output_gateway.infrastructure.persistence.database import (
+    Database,
+    uses_in_memory,
+)
 from structured_output_gateway.infrastructure.persistence.repository import (
     InMemoryGenerationRepository,
+    SQLAlchemyGenerationRepository,
 )
 from structured_output_gateway.infrastructure.providers.openai_adapter import (
     OpenAIStructuredOutputAdapter,
@@ -16,7 +23,10 @@ from structured_output_gateway.ports.repository import GenerationRepositoryPort
 
 _settings = AppSettings()
 _registry = create_default_registry()
-_repository: GenerationRepositoryPort = InMemoryGenerationRepository()
+_repository: GenerationRepositoryPort | None = (
+    InMemoryGenerationRepository() if uses_in_memory(_settings.database_url) else None
+)
+_database: Database | None = None
 _provider: LLMProviderPort = OpenAIStructuredOutputAdapter(
     api_key=_settings.openai_api_key,
     base_url=_settings.openai_base_url,
@@ -32,8 +42,27 @@ def get_registry() -> SchemaRegistry:
     return _registry
 
 
-def get_repository() -> GenerationRepositoryPort:
-    return _repository
+def get_database() -> Database | None:
+    """Lazily create the engine so importing the app never opens a connection."""
+    global _database
+    if _repository is None and _database is None:
+        _database = Database(_settings.database_url)
+    return _database
+
+
+async def get_repository() -> AsyncGenerator[GenerationRepositoryPort, None]:
+    """Yield the in-memory repository, or a SQLAlchemy repository bound to a fresh session."""
+    if _repository is not None:
+        yield _repository
+        return
+    database = get_database()
+    assert database is not None
+    async with database.sessions() as session:
+        yield SQLAlchemyGenerationRepository(session)
+
+
+def persistence_backend() -> str:
+    return "in_memory" if _repository is not None else "sql"
 
 
 def get_provider() -> LLMProviderPort:

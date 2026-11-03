@@ -1,9 +1,13 @@
 """SQLAlchemy declarative models for metadata persistence."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
 
 
 class Base(DeclarativeBase):
@@ -30,8 +34,8 @@ class GenerationRequestModel(Base):
     input_tokens_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
     output_tokens_total: Mapped[int | None] = mapped_column(Integer, nullable=True)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    completed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     attempts: Mapped[list["GenerationAttemptModel"]] = relationship(
         "GenerationAttemptModel", back_populates="request", cascade="all, delete-orphan"
@@ -55,8 +59,8 @@ class GenerationAttemptModel(Base):
     input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
     latency_ms: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    completed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     request: Mapped["GenerationRequestModel"] = relationship(
         "GenerationRequestModel", back_populates="attempts"
@@ -78,7 +82,7 @@ class ValidationFailureModel(Base):
     field_path: Mapped[str | None] = mapped_column(String(256), nullable=True)
     safe_message: Mapped[str | None] = mapped_column(Text, nullable=True)
     repairable: Mapped[bool] = mapped_column(Integer, default=1)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
     attempt: Mapped["GenerationAttemptModel"] = relationship(
         "GenerationAttemptModel", back_populates="failures"
@@ -94,5 +98,5 @@ class IdempotencyRecordModel(Base):
     request_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     encrypted_response: Mapped[str | None] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)

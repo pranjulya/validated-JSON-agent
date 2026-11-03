@@ -11,7 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from prometheus_client import make_asgi_app
 
 from structured_output_gateway import __version__
-from structured_output_gateway.api.dependencies import get_registry, get_settings
+from structured_output_gateway.api.dependencies import get_database, get_registry, get_settings
 from structured_output_gateway.api.errors import (
     gateway_error_handler,
     unhandled_exception_handler,
@@ -38,7 +38,14 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if not schemas:
         raise RuntimeError("Startup failed: No valid schemas loaded in registry.")
 
+    database = get_database()
+    if database is not None:
+        await database.create_schema()
+
     yield
+
+    if database is not None:
+        await database.dispose()
 
 
 def create_app() -> FastAPI:
