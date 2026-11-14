@@ -7,6 +7,11 @@ from structured_output_gateway.domain.failures import FailureCode, GatewayError
 from structured_output_gateway.domain.types import ValidationIssue
 
 
+def _reject_non_json_constant(value: str) -> None:
+    """Raise on NaN/Infinity/-Infinity so they are not accepted as JSON numbers."""
+    raise ValueError(f"Non-JSON constant {value!r} is not allowed")
+
+
 class ResponseParser:
     """Parses raw text or provider payloads into exactly one JSON object with strict semantics."""
 
@@ -45,15 +50,23 @@ class ResponseParser:
             trimmed = trimmed.strip()
 
         try:
-            parsed = json.loads(trimmed)
-        except json.JSONDecodeError as err:
+            # Python's default json.loads accepts NaN/Infinity/-Infinity, which
+            # are not valid JSON. Reject them so parsing stays RFC 8259-strict.
+            parsed = json.loads(trimmed, parse_constant=_reject_non_json_constant)
+        except (json.JSONDecodeError, ValueError) as err:
+            if isinstance(err, json.JSONDecodeError):
+                message = f"JSON parsing failed at line {err.lineno}, column {err.colno}: {err.msg}"
+                detail = f"Syntax error at line {err.lineno}, column {err.colno}."
+            else:
+                message = f"JSON parsing failed: {err}"
+                detail = str(err)
             raise GatewayError(
                 code=FailureCode.JSON_PARSE_ERROR,
-                message=f"JSON parsing failed at line {err.lineno}, column {err.colno}: {err.msg}",
+                message=message,
                 details=[
                     ValidationIssue(
                         code="MALFORMED_JSON_SYNTAX",
-                        message=f"Syntax error at line {err.lineno}, column {err.colno}.",
+                        message=detail,
                         repairable=True,
                         layer="PARSE",
                     )
