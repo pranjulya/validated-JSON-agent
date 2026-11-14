@@ -42,7 +42,9 @@ def test_parse_array_root_rejected() -> None:
     assert exc_info.value.code == FailureCode.JSON_PARSE_ERROR
 
 
-@pytest.mark.parametrize("raw", ['{"amount": NaN}', '{"amount": Infinity}', '{"amount": -Infinity}'])
+@pytest.mark.parametrize(
+    "raw", ['{"amount": NaN}', '{"amount": Infinity}', '{"amount": -Infinity}']
+)
 def test_parse_rejects_non_json_constants(raw: str) -> None:
     with pytest.raises(GatewayError) as exc_info:
         ResponseParser.parse(raw)
