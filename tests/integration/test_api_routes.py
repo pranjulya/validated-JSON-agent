@@ -87,6 +87,35 @@ async def test_generation_success(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "schema_name,schema_version",
+    [
+        ("   ", "1"),
+        ("customer_profile", "0"),
+        ("customer_profile", "not-a-version"),
+    ],
+)
+async def test_generation_rejects_invalid_schema_identifiers(
+    async_client: AsyncClient,
+    auth_headers: dict[str, str],
+    schema_name: str,
+    schema_version: str,
+) -> None:
+    resp = await async_client.post(
+        "/v1/generations",
+        headers=auth_headers,
+        json={
+            "schema_name": schema_name,
+            "schema_version": schema_version,
+            "input": "A valid non-empty input.",
+        },
+    )
+
+    assert resp.status_code == 422
+    assert resp.json()["error"]["code"] == "REQUEST_VALIDATION_ERROR"
+
+
+@pytest.mark.asyncio
 async def test_generation_idempotency_replay(
     async_client: AsyncClient,
     mock_provider: MockProvider,
