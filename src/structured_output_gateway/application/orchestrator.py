@@ -42,12 +42,14 @@ class StructuredGenerationService:
         repository: GenerationRepositoryPort,
         clock: ClockPort | None = None,
         telemetry: TelemetryPort | None = None,
+        request_deadline_seconds: float = 60.0,
     ) -> None:
         self._registry = registry
         self._provider = provider
         self._repository = repository
         self._clock = clock or SystemClock()
         self._telemetry = telemetry or NoOpTelemetry()
+        self._request_deadline_seconds = request_deadline_seconds
 
     async def execute(self, command: GenerationCommand) -> GenerationResult:
         """Execute end-to-end structured generation workflow."""
@@ -71,7 +73,10 @@ class StructuredGenerationService:
             ) from err
 
         # 4. Initialize budgets and loop state
-        budget = RetryBudget(start_time=start_time)
+        budget = RetryBudget(
+            start_time=start_time,
+            deadline_seconds=self._request_deadline_seconds,
+        )
         progress_detector = NoProgressDetector()
 
         total_input_tokens = 0

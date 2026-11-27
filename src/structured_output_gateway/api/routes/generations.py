@@ -98,6 +98,7 @@ async def generate_structured_output(
         registry=registry,
         provider=provider,
         repository=repository,
+        request_deadline_seconds=settings.request_deadline_seconds,
     )
 
     command = GenerationCommand(
