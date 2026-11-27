@@ -11,16 +11,21 @@ from structured_output_gateway.infrastructure.persistence.repository import (
 from structured_output_gateway.infrastructure.providers.openai_adapter import (
     OpenAIStructuredOutputAdapter,
 )
+from structured_output_gateway.infrastructure.providers.resilience import (
+    ResilientProviderWrapper,
+)
 from structured_output_gateway.ports.provider import LLMProviderPort
 from structured_output_gateway.ports.repository import GenerationRepositoryPort
 
 _settings = AppSettings()
 _registry = create_default_registry()
 _repository: GenerationRepositoryPort = InMemoryGenerationRepository()
-_provider: LLMProviderPort = OpenAIStructuredOutputAdapter(
-    api_key=_settings.openai_api_key,
-    base_url=_settings.openai_base_url,
-    default_model=_settings.default_model_alias,
+_provider: LLMProviderPort = ResilientProviderWrapper(
+    OpenAIStructuredOutputAdapter(
+        api_key=_settings.openai_api_key,
+        base_url=_settings.openai_base_url,
+        default_model=_settings.default_model_alias,
+    )
 )
 
 
