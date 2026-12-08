@@ -1,7 +1,19 @@
 """Typed application configuration."""
 
-from pydantic import Field, field_validator
+from pydantic import Field, ValidationInfo, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Published demo values. Development may keep using them. Production must not start with them.
+_PUBLISHED_API_KEYS: tuple[str, ...] = (
+    "sk-gateway-demo-key-12345",
+    "sk-gateway-prod-key-67890",
+)
+_PUBLISHED_API_KEY_SET = frozenset(_PUBLISHED_API_KEYS)
+_PUBLISHED_AES_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+
+def _default_api_keys() -> list[str]:
+    return list(_PUBLISHED_API_KEYS)
 
 
 class AppSettings(BaseSettings):
@@ -21,11 +33,11 @@ class AppSettings(BaseSettings):
 
     # Authentication & Security
     api_keys: list[str] = Field(
-        default=["sk-gateway-demo-key-12345", "sk-gateway-prod-key-67890"],
+        default_factory=_default_api_keys,
         description="Allowlist of valid static Bearer API keys",
     )
     idempotency_encryption_key: str = Field(
-        default="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        default=_PUBLISHED_AES_KEY,
         description="32-byte hex key for AES-GCM idempotency payload encryption",
     )
 
@@ -47,3 +59,27 @@ class AppSettings(BaseSettings):
         if isinstance(v, str):
             return [k.strip() for k in v.split(",") if k.strip()]
         return v
+
+    @field_validator("api_keys")
+    @classmethod
+    def refuse_default_api_keys_in_production(
+        cls, value: list[str], info: ValidationInfo
+    ) -> list[str]:
+        if info.data.get("app_env") == "production" and any(
+            key in _PUBLISHED_API_KEY_SET for key in value
+        ):
+            raise ValueError(
+                "APP_ENV=production refuses the hardcoded default API keys. "
+                "Set API_KEYS to values other than the published demo keys."
+            )
+        return value
+
+    @field_validator("idempotency_encryption_key")
+    @classmethod
+    def refuse_default_aes_key_in_production(cls, value: str, info: ValidationInfo) -> str:
+        if info.data.get("app_env") == "production" and value == _PUBLISHED_AES_KEY:
+            raise ValueError(
+                "APP_ENV=production refuses the hardcoded default AES key. "
+                "Set IDEMPOTENCY_ENCRYPTION_KEY to a value other than the published default."
+            )
+        return value
