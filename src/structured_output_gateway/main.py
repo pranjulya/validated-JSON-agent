@@ -25,6 +25,10 @@ from structured_output_gateway.infrastructure.observability.logging import (
     configure_structured_logging,
 )
 
+# JSON keys and the other small fields around `input`. Kept far below the
+# payload limit so an extra field cannot carry a second payload.
+_REQUEST_BODY_ENVELOPE_ALLOWANCE_BYTES = 4_096
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
@@ -43,11 +47,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 def create_app() -> FastAPI:
     """FastAPI application factory."""
+    settings = get_settings()
     app = FastAPI(
         title="Structured Output Gateway",
         description="Enterprise gateway for schema-constrained LLM generation with multi-layer validation.",
         version=__version__,
         lifespan=lifespan,
+        # Reject the raw body before Pydantic parses it. The route still
+        # measures the decoded `input` field against max_payload_bytes.
+        max_body_size=settings.max_payload_bytes + _REQUEST_BODY_ENVELOPE_ALLOWANCE_BYTES,
     )
 
     # Middleware: Request ID injection & correlation
