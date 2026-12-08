@@ -44,6 +44,22 @@ class AppSettings(BaseSettings):
     @field_validator("api_keys", mode="before")
     @classmethod
     def parse_api_keys(cls, v: str | list[str]) -> list[str]:
+        raw_items: list[object] = []
         if isinstance(v, str):
-            return [k.strip() for k in v.split(",") if k.strip()]
-        return v
+            raw_items.extend(v.split(","))
+        elif isinstance(v, list):
+            raw_items.extend(v)
+        else:
+            raise ValueError("api_keys must be a comma-separated string or a list of strings")
+
+        keys: list[str] = []
+        for item in raw_items:
+            if not isinstance(item, str):
+                raise ValueError("api_keys entries must be strings")
+            key = item.strip()
+            if not key:
+                raise ValueError("api_keys must not contain blank entries")
+            keys.append(key)
+        if not keys:
+            raise ValueError("api_keys allowlist must not be empty")
+        return keys
