@@ -1,7 +1,10 @@
 """Typed application configuration."""
 
+import json
+from typing import Annotated
+
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 
 class AppSettings(BaseSettings):
@@ -20,7 +23,9 @@ class AppSettings(BaseSettings):
     port: int = Field(default=8000)
 
     # Authentication & Security
-    api_keys: list[str] = Field(
+    # NoDecode: pydantic-settings JSON-decodes list fields before validators run.
+    # .env.example and docker-compose.yml set a comma-separated string, not a JSON array.
+    api_keys: Annotated[list[str], NoDecode] = Field(
         default=["sk-gateway-demo-key-12345", "sk-gateway-prod-key-67890"],
         description="Allowlist of valid static Bearer API keys",
     )
@@ -45,5 +50,23 @@ class AppSettings(BaseSettings):
     @classmethod
     def parse_api_keys(cls, v: str | list[str]) -> list[str]:
         if isinstance(v, str):
-            return [k.strip() for k in v.split(",") if k.strip()]
+            text = v.strip()
+            if text.startswith("["):
+                return _parse_json_api_keys(text)
+            return [key.strip() for key in text.split(",") if key.strip()]
         return v
+
+
+def _parse_json_api_keys(text: str) -> list[str]:
+    """Parse an API_KEYS JSON array into a list of non-empty strings."""
+    parsed: object = json.loads(text)
+    if not isinstance(parsed, list):
+        raise ValueError("API_KEYS JSON value must be a list of strings")
+    keys: list[str] = []
+    for item in parsed:
+        if not isinstance(item, str):
+            raise ValueError("API_KEYS JSON value must be a list of strings")
+        stripped = item.strip()
+        if stripped:
+            keys.append(stripped)
+    return keys
