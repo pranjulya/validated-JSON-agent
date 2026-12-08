@@ -5,6 +5,7 @@ import json
 import uuid
 from datetime import UTC
 
+from cryptography.exceptions import InvalidTag
 from fastapi import APIRouter, Depends, Header, Request, status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
@@ -21,7 +22,10 @@ from structured_output_gateway.config import AppSettings
 from structured_output_gateway.domain.failures import FailureCode, GatewayError
 from structured_output_gateway.domain.registry import SchemaRegistry
 from structured_output_gateway.domain.types import GenerationCommand
-from structured_output_gateway.infrastructure.persistence.encryption import PayloadEncryptor
+from structured_output_gateway.infrastructure.persistence.encryption import (
+    PayloadEncryptor,
+    build_idempotency_aad,
+)
 from structured_output_gateway.ports.provider import LLMProviderPort
 from structured_output_gateway.ports.repository import GenerationRepositoryPort, IdempotencyRecord
 
@@ -74,6 +78,7 @@ async def generate_structured_output(
         json.dumps(body.model_dump(), sort_keys=True).encode("utf-8")
     ).hexdigest()
 
+    idempotency_key_hash: str | None = None
     if idempotency_key:
         idempotency_key_hash = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
         existing_record = await repository.get_idempotency_record(client_id, idempotency_key_hash)
@@ -85,7 +90,14 @@ async def generate_structured_output(
                     message="Idempotency key was reused with a different request payload.",
                 )
             if existing_record.encrypted_response:
-                cached_json_str = encryptor.decrypt(existing_record.encrypted_response)
+                aad = build_idempotency_aad(client_id, idempotency_key_hash, req_hash)
+                try:
+                    cached_json_str = encryptor.decrypt(existing_record.encrypted_response, aad)
+                except InvalidTag as err:
+                    raise GatewayError(
+                        code=FailureCode.INTERNAL_ERROR,
+                        message="Cached idempotency payload could not be verified.",
+                    ) from err
                 cached_response = json.loads(cached_json_str)
                 return JSONResponse(
                     status_code=status.HTTP_200_OK,
@@ -130,9 +142,9 @@ async def generate_structured_output(
     }
 
     # Store idempotency record if key was provided
-    if idempotency_key:
-        idempotency_key_hash = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
-        encrypted_str = encryptor.encrypt(json.dumps(response_payload))
+    if idempotency_key and idempotency_key_hash is not None:
+        aad = build_idempotency_aad(client_id, idempotency_key_hash, req_hash)
+        encrypted_str = encryptor.encrypt(json.dumps(response_payload), aad)
         from datetime import datetime, timedelta
 
         await repository.save_idempotency_record(

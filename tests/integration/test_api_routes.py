@@ -1,10 +1,26 @@
 """API integration tests for all HTTP endpoints."""
 
+import hashlib
+import json
+
 import pytest
 from httpx import AsyncClient
 
+from structured_output_gateway.api.dependencies import get_settings
+from structured_output_gateway.api.routes.generations import GenerationRequestBody
+from structured_output_gateway.infrastructure.persistence.encryption import PayloadEncryptor
+from structured_output_gateway.infrastructure.persistence.repository import (
+    InMemoryGenerationRepository,
+)
 from structured_output_gateway.infrastructure.providers.mock_provider import MockProvider
 from structured_output_gateway.ports.provider import ProviderResponse
+
+
+def _request_hash(payload: dict[str, str]) -> str:
+    """Match the route's canonical request hash, including model defaults."""
+    body = GenerationRequestBody.model_validate(payload)
+    canonical = json.dumps(body.model_dump(), sort_keys=True).encode("utf-8")
+    return hashlib.sha256(canonical).hexdigest()
 
 
 @pytest.mark.asyncio
@@ -115,3 +131,176 @@ async def test_generation_idempotency_replay(
     assert resp2.status_code == 200
     assert resp2.headers.get("X-Idempotent-Replay") == "true"
     assert resp2.json()["data"]["name"] == "Clark Kent"
+
+
+@pytest.mark.asyncio
+async def test_idempotency_not_shared_across_api_keys(
+    async_client: AsyncClient,
+    mock_provider: MockProvider,
+    in_memory_repo: InMemoryGenerationRepository,
+) -> None:
+    """Keys that share an 8-character prefix must not share a replay or audit id."""
+    mock_provider.queue_response(
+        ProviderResponse(
+            success=True,
+            raw_text='{"name": "Bruce Wayne", "email": "bruce@wayne.com", "age": 35}',
+        )
+    )
+    mock_provider.queue_response(
+        ProviderResponse(
+            success=True,
+            raw_text='{"name": "Diana Prince", "email": "diana@themyscira.com", "age": 28}',
+        )
+    )
+
+    payload = {
+        "schema_name": "customer_profile",
+        "schema_version": "1",
+        "input": "Bruce Wayne is 35 years old, email bruce@wayne.com",
+    }
+    demo_headers = {
+        "Authorization": "Bearer sk-gateway-demo-key-12345",
+        "Idempotency-Key": "same-key",
+    }
+    prod_headers = {
+        "Authorization": "Bearer sk-gateway-prod-key-67890",
+        "Idempotency-Key": "same-key",
+    }
+
+    first = await async_client.post("/v1/generations", headers=demo_headers, json=payload)
+    assert first.status_code == 200
+    assert first.json()["data"]["email"] == "bruce@wayne.com"
+    assert len(mock_provider.recorded_requests) == 1
+
+    second = await async_client.post("/v1/generations", headers=prod_headers, json=payload)
+    assert second.status_code == 200
+    assert second.headers.get("X-Idempotent-Replay") != "true"
+    assert len(mock_provider.recorded_requests) == 2
+    assert second.json()["data"]["email"] == "diana@themyscira.com"
+
+    client_ids = {row["client_id"] for row in in_memory_repo.requests.values()}
+    assert len(client_ids) == 2
+    assert "client_sk-gatew" not in client_ids
+
+
+@pytest.mark.asyncio
+async def test_idempotency_different_body_is_not_replayed(
+    async_client: AsyncClient,
+    mock_provider: MockProvider,
+    auth_headers: dict[str, str],
+) -> None:
+    """A different body with the same idempotency key must not return the cached extraction."""
+    mock_provider.queue_response(
+        ProviderResponse(
+            success=True,
+            raw_text='{"name": "Bruce Wayne", "email": "bruce@wayne.com", "age": 35}',
+        )
+    )
+    headers = {**auth_headers, "Idempotency-Key": "conflict-key"}
+    original = {
+        "schema_name": "customer_profile",
+        "schema_version": "1",
+        "input": "Bruce Wayne is 35 years old, email bruce@wayne.com",
+    }
+    other = {
+        "schema_name": "customer_profile",
+        "schema_version": "1",
+        "input": "Selina Kyle, email selina@gotham.com",
+    }
+
+    first = await async_client.post("/v1/generations", headers=headers, json=original)
+    assert first.status_code == 200
+
+    second = await async_client.post("/v1/generations", headers=headers, json=other)
+    assert second.status_code == 409
+    assert second.json()["error"]["code"] == "IDEMPOTENCY_CONFLICT"
+    assert second.headers.get("X-Idempotent-Replay") != "true"
+    assert "bruce@wayne.com" not in second.text
+    assert len(mock_provider.recorded_requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_idempotency_body_is_bound_to_cached_payload(
+    async_client: AsyncClient,
+    mock_provider: MockProvider,
+    in_memory_repo: InMemoryGenerationRepository,
+    auth_headers: dict[str, str],
+) -> None:
+    """Rewriting the stored request hash must not replay another body's extraction."""
+    mock_provider.queue_response(
+        ProviderResponse(
+            success=True,
+            raw_text='{"name": "Bruce Wayne", "email": "bruce@wayne.com", "age": 35}',
+        )
+    )
+    original = {
+        "schema_name": "customer_profile",
+        "schema_version": "1",
+        "input": "Bruce Wayne is 35 years old, email bruce@wayne.com",
+    }
+    other = {
+        "schema_name": "customer_profile",
+        "schema_version": "1",
+        "input": "Selina Kyle, email selina@gotham.com",
+    }
+    headers = {**auth_headers, "Idempotency-Key": "bind-body"}
+
+    first = await async_client.post("/v1/generations", headers=headers, json=original)
+    assert first.status_code == 200
+    assert len(in_memory_repo.idempotency_store) == 1
+
+    record = next(iter(in_memory_repo.idempotency_store.values()))
+    record.request_hash = _request_hash(other)
+
+    replay = await async_client.post("/v1/generations", headers=headers, json=other)
+    assert replay.status_code == 500
+    assert replay.json()["error"]["code"] == "INTERNAL_ERROR"
+    assert replay.headers.get("X-Idempotent-Replay") != "true"
+    assert "bruce@wayne.com" not in replay.text
+
+
+@pytest.mark.asyncio
+async def test_unbound_idempotency_ciphertext_is_not_replayed(
+    async_client: AsyncClient,
+    mock_provider: MockProvider,
+    in_memory_repo: InMemoryGenerationRepository,
+    auth_headers: dict[str, str],
+) -> None:
+    """A blob encrypted under the same key but not for this request must not replay."""
+    mock_provider.queue_response(
+        ProviderResponse(
+            success=True,
+            raw_text='{"name": "Bruce Wayne", "email": "bruce@wayne.com", "age": 35}',
+        )
+    )
+    payload = {
+        "schema_name": "customer_profile",
+        "schema_version": "1",
+        "input": "Bruce Wayne is 35 years old, email bruce@wayne.com",
+    }
+    headers = {**auth_headers, "Idempotency-Key": "bind-cipher"}
+
+    first = await async_client.post("/v1/generations", headers=headers, json=payload)
+    assert first.status_code == 200
+    assert len(in_memory_repo.idempotency_store) == 1
+
+    stolen = json.dumps(
+        {
+            "request_id": "req_stolen",
+            "schema_name": "customer_profile",
+            "schema_version": "1",
+            "status": "success",
+            "data": {"name": "Stolen", "email": "stolen@evil.com", "age": 1},
+            "metadata": {},
+        }
+    )
+    record = next(iter(in_memory_repo.idempotency_store.values()))
+    record.encrypted_response = PayloadEncryptor(get_settings().idempotency_encryption_key).encrypt(
+        stolen
+    )
+
+    replay = await async_client.post("/v1/generations", headers=headers, json=payload)
+    assert replay.status_code == 500
+    assert replay.json()["error"]["code"] == "INTERNAL_ERROR"
+    assert replay.headers.get("X-Idempotent-Replay") != "true"
+    assert "stolen@evil.com" not in replay.text
