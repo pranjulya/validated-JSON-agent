@@ -16,9 +16,7 @@ async def test_resilient_provider_retries_a_transient_failure() -> None:
             ProviderResponse(success=True, raw_text='{"name": "Recovered"}'),
         ]
     )
-    provider = ResilientProviderWrapper(
-        inner, max_transient_retries=2, base_delay_seconds=0.0
-    )
+    provider = ResilientProviderWrapper(inner, max_transient_retries=2, base_delay_seconds=0.0)
 
     response = await provider.generate(
         ProviderRequest(messages=[], provider_safe_schema={}, model_alias="default")
