@@ -159,3 +159,79 @@ async def test_repeated_failure_halts_on_no_progress() -> None:
 
     assert exc_info.value.code == FailureCode.VALIDATION_RETRY_EXHAUSTED
     assert len(mock_provider.recorded_requests) == 2  # Stopped early without infinite attempts
+
+
+@pytest.mark.asyncio
+async def test_finish_reason_length_is_not_accepted_as_success() -> None:
+    """Token-capped output is not trusted, even when the JSON is schema-valid."""
+    registry = create_default_registry()
+    repo = InMemoryGenerationRepository()
+    truncated = ProviderResponse(
+        success=True,
+        raw_text='{"name":"Ann","email":"a@b.co","age":30}',
+        finish_reason="length",
+    )
+    # Repeat the truncation so a repair loop cannot fall through to the mock default.
+    mock_provider = MockProvider(responses=[truncated, truncated, truncated])
+    service = StructuredGenerationService(
+        registry=registry, provider=mock_provider, repository=repo
+    )
+
+    command = GenerationCommand(
+        schema_name="customer_profile",
+        schema_version="1",
+        input_text="Ann, age 30, email a@b.co",
+        request_id="req_test_length",
+    )
+
+    with pytest.raises(GatewayError) as exc_info:
+        await service.execute(command)
+
+    assert exc_info.value.code == FailureCode.VALIDATION_RETRY_EXHAUSTED
+    assert any(issue.code == "TRUNCATED_OUTPUT" for issue in exc_info.value.details)
+    assert repo.requests["req_test_length"]["status"] == "FAILED"
+    assert len(mock_provider.recorded_requests) >= 2
+    assert all(attempt.finish_reason == "length" for attempt in repo.attempts)
+    assert all(attempt.failure_code == FailureCode.JSON_PARSE_ERROR for attempt in repo.attempts)
+
+
+@pytest.mark.asyncio
+async def test_finish_reason_length_retries_then_accepts_complete_output() -> None:
+    """A later complete response can succeed after a truncated attempt is rejected."""
+    registry = create_default_registry()
+    repo = InMemoryGenerationRepository()
+    mock_provider = MockProvider(
+        responses=[
+            ProviderResponse(
+                success=True,
+                raw_text='{"name":"Ann","email":"a@b.co","age":30}',
+                finish_reason="length",
+            ),
+            ProviderResponse(
+                success=True,
+                raw_text='{"name": "Sarah Connor", "email": "sarah@resistance.org", "age": 29}',
+                finish_reason="stop",
+            ),
+        ]
+    )
+    service = StructuredGenerationService(
+        registry=registry, provider=mock_provider, repository=repo
+    )
+
+    command = GenerationCommand(
+        schema_name="customer_profile",
+        schema_version="1",
+        input_text="Sarah Connor, age 29, email sarah@resistance.org",
+        request_id="req_test_length_repair",
+    )
+
+    result = await service.execute(command)
+
+    assert result.data["name"] == "Sarah Connor"
+    assert result.data["email"] == "sarah@resistance.org"
+    assert result.metadata.logical_attempts == 2
+    assert result.metadata.repaired is True
+    assert repo.requests["req_test_length_repair"]["status"] == "SUCCEEDED"
+    assert repo.attempts[0].finish_reason == "length"
+    assert repo.attempts[0].failure_code == FailureCode.JSON_PARSE_ERROR
+    assert any(issue.code == "TRUNCATED_OUTPUT" for issue in repo.attempts[0].issues)
