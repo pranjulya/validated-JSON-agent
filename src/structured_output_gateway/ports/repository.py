@@ -53,6 +53,11 @@ class GenerationRepositoryPort(ABC):
     """Abstract port for metadata-only persistence."""
 
     @abstractmethod
+    def backend_name(self) -> str:
+        """Name of the persistence backend in use. Not a live connectivity probe."""
+        raise NotImplementedError
+
+    @abstractmethod
     async def record_request_received(
         self,
         command: GenerationCommand,

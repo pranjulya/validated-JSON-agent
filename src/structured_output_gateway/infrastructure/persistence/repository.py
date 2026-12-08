@@ -34,6 +34,9 @@ class InMemoryGenerationRepository(GenerationRepositoryPort):
         self.attempts: list[AttemptRecord] = []
         self.idempotency_store: dict[str, IdempotencyRecord] = {}
 
+    def backend_name(self) -> str:
+        return "in_memory"
+
     async def record_request_received(
         self,
         command: GenerationCommand,
@@ -113,6 +116,9 @@ class SQLAlchemyGenerationRepository(GenerationRepositoryPort):
 
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
+
+    def backend_name(self) -> str:
+        return "sqlalchemy"
 
     async def record_request_received(
         self,

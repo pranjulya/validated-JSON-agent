@@ -39,6 +39,6 @@ async def readiness(
             "status": "ready",
             "version": __version__,
             "schemas_loaded": len(callable_schemas),
-            "database": "connected",
+            "database": repo.backend_name(),
         },
     )

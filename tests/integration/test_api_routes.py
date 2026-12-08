@@ -3,6 +3,10 @@
 import pytest
 from httpx import AsyncClient
 
+from structured_output_gateway.api.dependencies import get_repository
+from structured_output_gateway.infrastructure.persistence.repository import (
+    InMemoryGenerationRepository,
+)
 from structured_output_gateway.infrastructure.providers.mock_provider import MockProvider
 from structured_output_gateway.ports.provider import ProviderResponse
 
@@ -22,6 +26,22 @@ async def test_health_ready_endpoint(async_client: AsyncClient) -> None:
     data = resp.json()
     assert data["status"] == "ready"
     assert data["schemas_loaded"] >= 3
+
+
+@pytest.mark.asyncio
+async def test_health_ready_reports_in_memory_backend_honestly(
+    async_client: AsyncClient,
+) -> None:
+    # Default and test wiring both use the in-memory repository. A dead
+    # DATABASE_URL is never consulted, so readiness must not claim a database.
+    assert isinstance(get_repository(), InMemoryGenerationRepository)
+
+    resp = await async_client.get("/health/ready")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "ready"
+    assert data["schemas_loaded"] >= 3
+    assert data["database"] == "in_memory"
 
 
 @pytest.mark.asyncio
