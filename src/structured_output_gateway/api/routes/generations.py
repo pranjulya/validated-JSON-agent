@@ -98,6 +98,7 @@ async def generate_structured_output(
         registry=registry,
         provider=provider,
         repository=repository,
+        telemetry=request.app.state.telemetry,
     )
 
     command = GenerationCommand(

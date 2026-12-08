@@ -24,6 +24,7 @@ from structured_output_gateway.domain.failures import GatewayError
 from structured_output_gateway.infrastructure.observability.logging import (
     configure_structured_logging,
 )
+from structured_output_gateway.infrastructure.observability.metrics import PrometheusTelemetry
 
 
 @asynccontextmanager
@@ -71,7 +72,9 @@ def create_app() -> FastAPI:
     app.include_router(schemas_router)
     app.include_router(generations_router)
 
-    # Prometheus Metrics endpoint
+    # Importing PrometheusTelemetry registers the structured_generation_* collectors
+    # on the default registry that this endpoint exposes.
+    app.state.telemetry = PrometheusTelemetry()
     metrics_app = make_asgi_app()
     app.mount("/metrics", metrics_app)
 
