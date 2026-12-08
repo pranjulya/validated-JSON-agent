@@ -49,3 +49,20 @@ def test_parse_rejects_non_json_constants(raw: str) -> None:
     with pytest.raises(GatewayError) as exc_info:
         ResponseParser.parse(raw)
     assert exc_info.value.code == FailureCode.JSON_PARSE_ERROR
+
+
+@pytest.mark.parametrize(
+    "pre_parsed",
+    [
+        pytest.param({"age": True, "x": float("nan")}, id="nan"),
+        pytest.param({"amount": float("inf")}, id="infinity"),
+        pytest.param({"amount": float("-inf")}, id="-infinity"),
+        pytest.param({"outer": {"amount": float("nan")}}, id="nested-nan"),
+        pytest.param({"items": {1, 2}}, id="set"),
+    ],
+)
+def test_parse_pre_parsed_rejects_non_json_values(pre_parsed: dict[str, object]) -> None:
+    """A provider parsed_json payload must be revalidated by the strict parser."""
+    with pytest.raises(GatewayError) as exc_info:
+        ResponseParser.parse("not json", pre_parsed=pre_parsed)
+    assert exc_info.value.code == FailureCode.JSON_PARSE_ERROR
