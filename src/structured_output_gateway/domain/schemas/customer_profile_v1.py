@@ -1,6 +1,15 @@
 """Schema definition for customer_profile:v1."""
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    EmailStr,
+    Field,
+    StrictInt,
+    field_validator,
+)
+from pydantic.networks import validate_email
+from pydantic_core import PydanticCustomError
 
 
 class CustomerProfileV1(BaseModel):
@@ -22,7 +31,7 @@ class CustomerProfileV1(BaseModel):
         max_length=320,
         description="Valid customer email address",
     )
-    age: int | None = Field(
+    age: StrictInt | None = Field(
         default=None,
         ge=0,
         le=130,
@@ -36,3 +45,17 @@ class CustomerProfileV1(BaseModel):
         if not trimmed:
             raise ValueError("Customer name must not be empty after trimming")
         return trimmed
+
+    @field_validator("email", mode="before")
+    @classmethod
+    def reject_rewritten_email(cls, value: object) -> object:
+        """Keep the submitted text. EmailStr would otherwise rewrite it before it is stored."""
+        if not isinstance(value, str):
+            return value
+        try:
+            normalized = validate_email(value)[1]
+        except PydanticCustomError:
+            return value
+        if value != normalized:
+            raise ValueError("Email must be a bare addr-spec and must not require normalization")
+        return value

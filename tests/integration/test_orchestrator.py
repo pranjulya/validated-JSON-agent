@@ -159,3 +159,32 @@ async def test_repeated_failure_halts_on_no_progress() -> None:
 
     assert exc_info.value.code == FailureCode.VALIDATION_RETRY_EXHAUSTED
     assert len(mock_provider.recorded_requests) == 2  # Stopped early without infinite attempts
+
+
+@pytest.mark.asyncio
+async def test_coerced_profile_is_not_returned_as_trusted_output() -> None:
+    raw = '{"name":"Ann","email":"Evil <victim@corp.com>","age":true}'
+    registry = create_default_registry()
+    repo = InMemoryGenerationRepository()
+    mock_provider = MockProvider(
+        responses=[
+            ProviderResponse(success=True, raw_text=raw),
+            ProviderResponse(success=True, raw_text=raw),
+        ]
+    )
+    service = StructuredGenerationService(
+        registry=registry, provider=mock_provider, repository=repo
+    )
+    command = GenerationCommand(
+        schema_name="customer_profile",
+        schema_version="1",
+        input_text="x",
+        request_id="r",
+    )
+
+    try:
+        result = await service.execute(command)
+    except GatewayError as err:
+        assert err.code == FailureCode.VALIDATION_RETRY_EXHAUSTED
+    else:
+        pytest.fail(f"coerced payload was accepted: {result.data}")
