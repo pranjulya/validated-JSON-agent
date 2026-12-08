@@ -12,6 +12,24 @@ def _reject_non_json_constant(value: str) -> None:
     raise ValueError(f"Non-JSON constant {value!r} is not allowed")
 
 
+class _DuplicateKeyError(ValueError):
+    """One JSON object repeated a member name."""
+
+    def __init__(self, key: str) -> None:
+        self.key = key
+        super().__init__(f"Duplicate object key {key!r}")
+
+
+def _reject_duplicate_keys(pairs: list[tuple[Any, Any]]) -> dict[Any, Any]:
+    """Reject a repeated name in this object. Nested objects are checked the same way."""
+    obj: dict[Any, Any] = {}
+    for key, value in pairs:
+        if key in obj:
+            raise _DuplicateKeyError(key if isinstance(key, str) else str(key))
+        obj[key] = value
+    return obj
+
+
 class ResponseParser:
     """Parses raw text or provider payloads into exactly one JSON object with strict semantics."""
 
@@ -51,8 +69,26 @@ class ResponseParser:
 
         try:
             # Python's default json.loads accepts NaN/Infinity/-Infinity, which
-            # are not valid JSON. Reject them so parsing stays RFC 8259-strict.
-            parsed = json.loads(trimmed, parse_constant=_reject_non_json_constant)
+            # are not valid JSON, and keeps the last value for a repeated name.
+            # Reject both so parsing stays RFC 8259-strict, before schema checks.
+            parsed = json.loads(
+                trimmed,
+                parse_constant=_reject_non_json_constant,
+                object_pairs_hook=_reject_duplicate_keys,
+            )
+        except _DuplicateKeyError as err:
+            raise GatewayError(
+                code=FailureCode.JSON_PARSE_ERROR,
+                message=f"JSON parsing failed: duplicate object key {err.key!r}.",
+                details=[
+                    ValidationIssue(
+                        code="DUPLICATE_KEY",
+                        message=f"Object key {err.key!r} is repeated.",
+                        repairable=True,
+                        layer="PARSE",
+                    )
+                ],
+            ) from err
         except (json.JSONDecodeError, ValueError) as err:
             if isinstance(err, json.JSONDecodeError):
                 message = f"JSON parsing failed at line {err.lineno}, column {err.colno}: {err.msg}"
