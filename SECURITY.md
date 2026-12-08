@@ -16,4 +16,6 @@ The **Structured Output Gateway** is designed with a defense-in-depth security m
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability, please do not open a public GitHub issue. Instead, report it privately to the maintainers at `pranjulyabajpai@users.noreply.github.com`.
+If you discover a security vulnerability, please do not open a public GitHub issue. Report it privately to the maintainers through GitHub Security Advisories: https://github.com/pranjulya/validated-JSON-agent/security/advisories/new
+
+That form is visible only to the repository maintainers.
