@@ -138,7 +138,7 @@ Requires **Python 3.12+**. Using [`uv`](https://github.com/astral-sh/uv) is reco
 ```bash
 # Clone the repository
 git clone https://github.com/pranjulya/validated-JSON-agent.git
-cd validated-JSON-Agent
+cd validated-JSON-agent
 
 # Set up virtual environment and install dependencies
 uv venv .venv --python 3.12
@@ -158,6 +158,13 @@ python demo.py
 ```
 
 ### 3. Start the Gateway Server
+
+> **No API key needed to try it.** With `OPENAI_API_KEY` empty, the gateway uses a built-in
+> offline `DemoProvider` (regex-based, **not an LLM**) so every endpoint and the whole
+> validation/repair/audit pipeline work locally. Set `OPENAI_API_KEY` (or `PROVIDER_MODE=openai`)
+> to call a real model. Audit metadata is stored in SQLite (`./gateway.db`) by default, or in
+> PostgreSQL via `DATABASE_URL=postgresql+asyncpg://user:pass@host:5432/db`.
+> With `APP_ENV=production` the server refuses to start on the demo API keys / encryption key.
 
 ```bash
 uvicorn structured_output_gateway.main:app --host 127.0.0.1 --port 8000 --reload
@@ -318,7 +325,7 @@ The gateway categorizes all possible failure modes into a typed taxonomy:
 
 ## 🧪 Testing & Quality Verification
 
-The repository enforces 100% deterministic test coverage across unit, integration, fake-orchestration, and contract boundaries:
+The repository uses deterministic tests (about 85% line coverage) across unit, integration, fake-orchestration, and contract boundaries:
 
 ```bash
 # Run all tests with coverage report

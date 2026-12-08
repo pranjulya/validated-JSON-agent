@@ -5,6 +5,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+UNSUPPORTED_STRICT_KEYWORDS = ("title", "default", "minLength", "maxLength")
+
 
 class SchemaProjector:
     """Produces public JSON Schema and provider-safe structured output projections."""
@@ -36,8 +38,9 @@ class SchemaProjector:
         if not isinstance(schema, dict):
             return schema
 
-        # Remove title and description from top-level/inner schemas if needed for clean projection
-        schema.pop("title", None)
+        # Strict mode rejects these keywords; Pydantic re-enforces every constraint afterwards.
+        for keyword in UNSUPPORTED_STRICT_KEYWORDS:
+            schema.pop(keyword, None)
 
         # Handle object types
         if schema.get("type") == "object":
