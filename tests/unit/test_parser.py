@@ -49,3 +49,25 @@ def test_parse_rejects_non_json_constants(raw: str) -> None:
     with pytest.raises(GatewayError) as exc_info:
         ResponseParser.parse(raw)
     assert exc_info.value.code == FailureCode.JSON_PARSE_ERROR
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"age": 1e309}',
+        '{"age": -1e309}',
+        '{"outer": {"amount": 1e309}}',
+        '{"items": [1e309]}',
+    ],
+)
+def test_parse_rejects_numbers_that_overflow_to_infinity(raw: str) -> None:
+    with pytest.raises(GatewayError) as exc_info:
+        ResponseParser.parse(raw)
+    assert exc_info.value.code == FailureCode.JSON_PARSE_ERROR
+
+
+def test_parse_accepts_finite_exponent() -> None:
+    parsed = ResponseParser.parse('{"age": 1e2, "ratio": -1.5e-3, "big": 1e308}')
+    assert parsed["age"] == 100.0
+    assert parsed["ratio"] == -0.0015
+    assert parsed["big"] == 1e308

@@ -1,6 +1,7 @@
 """Strict response parser for LLM structured output."""
 
 import json
+import math
 from typing import Any
 
 from structured_output_gateway.domain.failures import FailureCode, GatewayError
@@ -10,6 +11,19 @@ from structured_output_gateway.domain.types import ValidationIssue
 def _reject_non_json_constant(value: str) -> None:
     """Raise on NaN/Infinity/-Infinity so they are not accepted as JSON numbers."""
     raise ValueError(f"Non-JSON constant {value!r} is not allowed")
+
+
+def _parse_finite_float(value: str) -> float:
+    """Raise when a JSON number overflows to a non-finite float.
+
+    ``parse_constant`` only sees the bare tokens NaN, Infinity, and -Infinity.
+    A numeric token such as ``1e309`` is decoded with ``parse_float``, and
+    CPython turns an out-of-range exponent into ``inf``.
+    """
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"Non-finite JSON number {value!r} is not allowed")
+    return number
 
 
 class ResponseParser:
@@ -51,8 +65,13 @@ class ResponseParser:
 
         try:
             # Python's default json.loads accepts NaN/Infinity/-Infinity, which
-            # are not valid JSON. Reject them so parsing stays RFC 8259-strict.
-            parsed = json.loads(trimmed, parse_constant=_reject_non_json_constant)
+            # are not valid JSON. Out-of-range exponents such as 1e309 become
+            # inf without calling parse_constant. Reject both.
+            parsed = json.loads(
+                trimmed,
+                parse_constant=_reject_non_json_constant,
+                parse_float=_parse_finite_float,
+            )
         except (json.JSONDecodeError, ValueError) as err:
             if isinstance(err, json.JSONDecodeError):
                 message = f"JSON parsing failed at line {err.lineno}, column {err.colno}: {err.msg}"
