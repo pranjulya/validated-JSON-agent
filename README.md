@@ -25,8 +25,8 @@ This repo is a small gateway you can run on a laptop and read in an afternoon. T
 * **Use a Pydantic model as the contract**, then publish that model as JSON Schema for callers and for OpenAI `response_format` (`domain/schemas/`, `domain/schema_projection.py`).
 * **Write business rules a schema cannot express.** Invoice money is checked with `Decimal` (line total, subtotal, and total, with a `0.01` tolerance). A `security` support ticket must be `high` or `urgent` (`domain/validators/`).
 * **Repair inside a budget, then stop.** A failed check is sent back to the model as issue codes. The loop stops after two repairs, when the same failure signature repeats, or when the in-code budget runs out (`application/orchestrator.py`, `domain/policies.py`).
-* **Put an HTTP edge in front of that loop:** a bearer allowlist, a 100 KiB input cap, request ids, and an optional idempotency replay (`api/routes/generations.py`).
-* **Tell a file that exists from a path the process actually calls.** Postgres, Alembic, the Prometheus counters, and the provider-retry wrapper are in the tree and are not wired. See [What the process actually runs](#what-the-process-actually-runs).
+* **Put an HTTP edge in front of that loop:** a bearer allowlist, a 100 KiB input cap (and a raw-body cap 4096 bytes above that), request ids, and an optional idempotency replay (`api/routes/generations.py`).
+* **Tell a file that exists from a path the process actually calls.** Postgres, Alembic, and the provider-retry wrapper are in the tree and are not wired. The Prometheus counters are registered and move when a generation runs. See [What the process actually runs](#what-the-process-actually-runs).
 
 ---
 
@@ -48,7 +48,7 @@ Three schemas ship in the registry. You do not post your own JSON Schema.
 
 ## Quick start
 
-You need `git`, `make`, and [uv](https://github.com/astral-sh/uv). `make install` creates `.venv` with CPython 3.12. uv downloads that interpreter if it is not already installed. The package allows any Python `>=3.12`. The Makefile asks uv for 3.12 specifically.
+You need `git`, `make`, and [uv](https://github.com/astral-sh/uv) 0.13 or newer. `make install` creates `.venv` when it is missing and installs the package into it. The Makefile asks uv for any CPython that satisfies `requires-python` (`>=3.12`). uv downloads an interpreter if one is not already installed. A second `make install` reuses the existing `.venv` and does not wipe the packages already in it.
 
 ```bash
 git clone https://github.com/pranjulya/validated-JSON-agent.git
@@ -61,21 +61,7 @@ make demo
 
 The directory name is `validated-JSON-agent`. The clone URL uses that spelling. `cd validated-JSON-Agent` fails on a case-sensitive filesystem.
 
-**`API_KEYS` in `.env.example` does not load on this branch.** The example file contains a comma-separated list. `api_keys` is a `list[str]`, and the installed pydantic-settings JSON-decodes list fields before the comma-splitting validator runs. Importing the app then raises:
-
-```text
-pydantic_settings.exceptions.SettingsError: error parsing value for field "api_keys" from source "DotEnvSettingsSource"
-```
-
-`make test` and `make dev` die at that import. Before those commands, change the line in `.env` to a JSON array:
-
-```text
-API_KEYS=["sk-gateway-demo-key-12345","sk-gateway-prod-key-67890"]
-```
-
-A `.env` with that array starts the server, and `API_KEYS='["k1","k2"]'` loads as `['k1', 'k2']`. A separate PR makes the comma-separated example load too. After that PR is in your tree, `cp .env.example .env` is enough and this edit is unnecessary.
-
-`make test` and `make demo` also pass when no `.env` file exists. Copy the example file only when you want to run the server with your own keys. A second `make install` fails because `.venv` already exists. See [Troubleshooting](#troubleshooting).
+`cp .env.example .env` is enough. The example file's `API_KEYS` line is comma-separated, and that form loads. A JSON array also loads: `API_KEYS='["k1","k2"]'` becomes `['k1', 'k2']`. `make test` and `make demo` pass with that `.env` and also when no `.env` file exists. Copy the example when you want the server to use the keys in it.
 
 Activate the venv in this shell with `. .venv/bin/activate`. `/bin/sh` has no `source` command.
 
@@ -85,20 +71,20 @@ Activate the venv in this shell with `. .venv/bin/activate`. `/bin/sh` has no `s
 make dev
 ```
 
-`make dev` runs uvicorn with reload on `http://127.0.0.1:8000`. It does not read `HOST` or `PORT`. With no `.env`, the allowlist is the two default keys in `config.py`, and `OPENAI_API_KEY` is the placeholder `mock-openai-key`.
+`make dev` runs uvicorn with reload on `http://127.0.0.1:8000`. It does not read `HOST` or `PORT`. With no `.env`, `APP_ENV` stays `development`, the allowlist is the two default keys in `config.py`, and `OPENAI_API_KEY` is the placeholder `mock-openai-key`.
 
 ```bash
 curl http://127.0.0.1:8000/health/live
 # {"status":"alive","version":"1.0.0"}
 
 curl http://127.0.0.1:8000/health/ready
-# {"status":"ready","version":"1.0.0","schemas_loaded":3,"database":"connected"}
+# {"status":"ready","version":"1.0.0","schemas_loaded":3,"database":"in_memory"}
 
 curl http://127.0.0.1:8000/v1/schemas \
   -H "Authorization: Bearer sk-gateway-demo-key-12345"
 ```
 
-`/health/ready` is unauthenticated. `"database": "connected"` is returned whenever the registry has at least one schema. The handler does not open `DATABASE_URL`. The process always uses an in-memory store. See [What the process actually runs](#what-the-process-actually-runs).
+`/health/ready` is unauthenticated. `"database": "in_memory"` is the name reported by the repository the process actually uses (`InMemoryGenerationRepository`). The handler does not open `DATABASE_URL`. See [What the process actually runs](#what-the-process-actually-runs).
 
 Interactive docs (no auth) are at <http://127.0.0.1:8000/docs> and <http://127.0.0.1:8000/redoc>.
 
@@ -112,7 +98,7 @@ Interactive docs (no auth) are at <http://127.0.0.1:8000/docs> and <http://127.0
 | :--- | :--- |
 | 1 | `customer_profile:1` accepts a well-formed object on the first attempt |
 | 2 | An invoice whose `total` is `999.00` fails `INVOICE_TOTAL_MISMATCH`, a second scripted response corrects it to `385.00`, and the service returns `repaired: true` |
-| 3 | The prompt builder wraps the user text in `<source_text>` tags. The mock returns a normal profile. That does not prove a live model will ignore instructions inside the text |
+| 3 | The prompt builder wraps the user text in `<source_text>` tags. A `<source_text>` or `<prior_output>` tag inside that text is rewritten with square brackets, so it cannot close the envelope. The mock returns a normal profile. That does not prove a live model will ignore other instructions inside the text |
 | 4 | The registry lists `customer_profile`, `invoice_extraction`, and `support_ticket`, each at version `1` |
 
 `make test` is the same idea: every test uses the in-memory repository and `MockProvider`. It does not call OpenAI.
@@ -135,7 +121,7 @@ HTTP 502. The `request_id` is the `X-Request-ID` you sent, or `req_` plus 16 hex
 
 Health, schema discovery, and `/metrics/` do not call the provider. A generation that passes validation needs a real `OPENAI_API_KEY` from <https://platform.openai.com/api-keys>. OpenAI bills each upstream completion. The running loop stops after three logical attempts (the first call plus up to two repairs), so one HTTP request can be three billed completions. Set a project budget on that key. The model alias sent upstream is `gpt-4o-mini` unless the JSON body sets `model` to something else.
 
-An offline provider for this HTTP route is not in this service. The proposed work is written up in [docs/PLAN.md](docs/PLAN.md), which a separate PR adds. That page is not in every checkout yet.
+An offline provider for this HTTP route is not in this service. The proposed work is written up in [docs/PLAN.md](docs/PLAN.md).
 
 ---
 
@@ -145,7 +131,8 @@ An offline provider for this HTTP route is not in this service. The proposed wor
 client JSON  { schema_name, schema_version, input }
         |
         v
-bearer allowlist, non-empty input, UTF-8 size <= MAX_PAYLOAD_BYTES
+raw body <= MAX_PAYLOAD_BYTES + 4096
+bearer allowlist, non-empty input, UTF-8 size of input <= MAX_PAYLOAD_BYTES
         |
         v
 in-memory RECEIVED row (SHA-256 of the input, not the input text)
@@ -195,16 +182,18 @@ A provider error (auth, HTTP 429, timeout, 5xx, refusal) is recorded and the loo
 
 The parser:
 
-* returns a provider-supplied dict unchanged when one is present
+* when the provider supplies `parsed_json`, serializes it with `allow_nan=False` and runs that string through the same checks. A non-finite number or a value that cannot be serialized is `JSON_PARSE_ERROR`
 * rejects empty or whitespace-only text (`EMPTY_OUTPUT`)
 * if the text starts with a markdown fence, removes that opening fence (an optional `json` tag included) and removes a closing fence when it is the end of the text
-* rejects `NaN`, `Infinity`, and `-Infinity`
+* rejects `NaN`, `Infinity`, `-Infinity`, and a number that overflows to a non-finite float (for example `1e309`)
+* rejects a repeated name inside one object, at any depth (`DUPLICATE_KEY`). The same name in two different objects is allowed
+* rejects nesting deeper than 64 (`NESTING_TOO_DEEP`) and provider text larger than 1 MiB (`OUTPUT_TOO_LARGE`) before `json.loads`
 * requires the root to be an object (`INVALID_ROOT_TYPE` for an array or a scalar)
 * surfaces other `json.loads` failures as `MALFORMED_JSON_SYNTAX`
 
-`json.loads` keeps the last value when a key is repeated. The parser does not reject duplicate keys.
+A `finish_reason` of `length`, in any letter case, is a repairable parse failure (`TRUNCATED_OUTPUT`) even when the text is valid JSON. The same repair budget applies. After the budget stops, the HTTP code is still `VALIDATION_RETRY_EXHAUSTED`.
 
-Pydantic models use `extra="forbid"`. Age is not a strict integer: values the default lax mode can coerce are accepted and then checked against `0..130`. Money fields are decimal strings, not JSON numbers. Email uses `EmailStr`.
+Pydantic models use `extra="forbid"`. `age` is a `StrictInt` or null, so a boolean, a float, or a numeric string is a schema error. An email is accepted only when the submitted text is already the normalized bare address, so `EmailStr` does not rewrite it. An invoice date must be a real `YYYY-MM-DD`. Currency must already match `^[A-Z]{3}$`. Money fields are decimal strings of at most 20 significant digits, with no leading zero (`0` and `0.00` are allowed). A customer name still has surrounding whitespace stripped.
 
 Business checks that run after the model accepts the object:
 
@@ -214,6 +203,7 @@ Business checks that run after the model accepts the object:
 | `invoice_extraction:1` | `INVOICE_LINE_TOTAL_MISMATCH` | `line_total` differs from `quantity * unit_price` by more than `0.01` (`ROUND_HALF_UP` to cents) |
 | `invoice_extraction:1` | `INVOICE_SUBTOTAL_MISMATCH` | `subtotal` differs from the sum of line totals by more than `0.01` |
 | `invoice_extraction:1` | `INVOICE_TOTAL_MISMATCH` | `total` differs from `subtotal + tax` by more than `0.01` |
+| `invoice_extraction:1` | `INVOICE_AMOUNT_OUT_OF_RANGE` | a product or a running sum does not fit in 28 decimal digits. Later checks on that invoice are skipped |
 | `support_ticket:1` | `SECURITY_TICKET_PRIORITY_TOO_LOW` | `category` is `security` and `priority` is not `high` or `urgent` |
 
 When the repair budget stops on a validation failure, the HTTP code is `VALIDATION_RETRY_EXHAUSTED` (422). The `details` array carries the last issue codes. Parse and schema failures are not returned as their own top-level codes after the loop finishes.
@@ -222,20 +212,20 @@ When the repair budget stops on a validation failure, the HTTP code is `VALIDATI
 
 ## API
 
-`/v1/*` requires `Authorization: Bearer <key>`. The key must be in `API_KEYS`. With no `.env`, the allowlist is `sk-gateway-demo-key-12345` and `sk-gateway-prod-key-67890`. Those strings are the defaults in source. They are fine on localhost. Do not expose this port, and replace them before any shared deployment. The two default keys share the client id `client_sk-gatew` (the first eight characters of the token), so they share one idempotency cache.
+`/v1/*` requires `Authorization: Bearer <key>`. The key must be in `API_KEYS`. With no `.env`, and with `APP_ENV` left at `development`, the allowlist is `sk-gateway-demo-key-12345` and `sk-gateway-prod-key-67890`. Those strings are the defaults in source. They are fine on localhost. Do not expose this port. `APP_ENV=production` refuses to start while either published demo key, or the published AES key, is still configured. Each full API key has its own idempotency cache. `client_id` is the HMAC-SHA256 of the entire token, keyed by `IDEMPOTENCY_ENCRYPTION_KEY`, written as 64 hex characters. The two default keys do not share a cache.
 
 | Method and path | Auth | Calls OpenAI | What you get |
 | :--- | :---: | :---: | :--- |
 | `GET /health/live` | no | no | `{"status":"alive","version":"1.0.0"}` |
-| `GET /health/ready` | no | no | schemas loaded, plus `"database":"connected"` as described above |
+| `GET /health/ready` | no | no | schemas loaded, plus `"database":"in_memory"` |
 | `GET /v1/schemas` | bearer | no | the three callable schemas |
 | `GET /v1/schemas/{name}/versions/{version}` | bearer | no | title, lifecycle, JSON Schema, examples |
 | `POST /v1/generations` | bearer | yes | validated object, or an error envelope |
 | `GET /metrics` | no | no | 307 to `/metrics/` |
-| `GET /metrics/` | no | no | default Python process collectors only |
+| `GET /metrics/` | no | no | default Python process collectors, plus the `structured_generation_*` series |
 | `GET /docs`, `GET /redoc`, `GET /openapi.json` | no | no | generated API docs |
 
-Every response includes `X-Request-ID`.
+Every response from the application includes `X-Request-ID`. A raw body larger than `MAX_PAYLOAD_BYTES` + 4096 bytes is rejected by the framework before that middleware, as plain text `Content Too Large` (HTTP 413) with no `X-Request-ID` and no JSON envelope. An `input` of 102401 `x` characters still fits under that raw cap and returns the JSON `PAYLOAD_TOO_LARGE` envelope.
 
 ### List schemas
 
@@ -424,6 +414,7 @@ Other bodies checked against the running app:
 | Request | HTTP | Code |
 | :--- | :---: | :--- |
 | `input` of 102401 `x` characters | 413 | `PAYLOAD_TOO_LARGE` (`Input payload (102401 bytes) exceeds maximum limit of 102400 bytes.`) |
+| raw body larger than 106496 bytes (100 KiB plus 4096) | 413 | plain text `Content Too Large`, before auth. No JSON envelope and no `X-Request-ID` |
 | `input` is whitespace | 422 | `REQUEST_VALIDATION_ERROR` (`Input text cannot be empty or whitespace.`) |
 | body omits `schema_version` and `input` | 422 | `REQUEST_VALIDATION_ERROR`, details `REQUEST_FIELD_INVALID` at `body.schema_version` and `body.input` |
 | `schema_name` `nope` | 404 | `SCHEMA_NOT_FOUND` |
@@ -436,7 +427,7 @@ Send `Idempotency-Key` when a client retry must not call the model twice.
 
 * Same key and the same JSON body: 200, header `X-Idempotent-Replay: true`, and the stored body. The provider is not called again.
 * Same key and a different body: 409 `IDEMPOTENCY_CONFLICT` (`Idempotency key was reused with a different request payload.`).
-* The stored body is AES-GCM ciphertext in the in-memory repository. The key is `IDEMPOTENCY_ENCRYPTION_KEY`, a 64-character hex string (32 bytes). The default in source and in `.env.example` is public. A process restart drops the cache. Records carry a 24-hour expiry, and a read past `expires_at` misses.
+* The stored body is AES-GCM ciphertext in the in-memory repository. Associated data is the `client_id`, the idempotency-key hash, and the request hash. A tag mismatch returns 500 `INTERNAL_ERROR` (`Cached idempotency payload could not be verified.`) and does not call the provider. The key is `IDEMPOTENCY_ENCRYPTION_KEY`, a 64-character hex string (32 bytes). The default in source and in `.env.example` is public. `APP_ENV=production` refuses that default. A process restart drops the cache. Records carry a 24-hour expiry, and a read past `expires_at` misses.
 
 `X-Correlation-ID` is copied onto the outbound provider request. It is not a field in the JSON response.
 
@@ -472,12 +463,12 @@ Settings load from the environment and from `.env` in the current directory (`co
 | Variable | Default | What the running process does with it |
 | :--- | :--- | :--- |
 | `APP_NAME` | `Structured Output Gateway` | Loaded. No caller reads it |
-| `APP_ENV` | `development` | Read only by the `gateway` console script, to turn reload on. `make dev` always passes `--reload` |
+| `APP_ENV` | `development` | `production` refuses the published demo API keys and the published AES key. The `gateway` console script turns reload on only when this is `development`. `make dev` always passes `--reload` |
 | `LOG_LEVEL` | `INFO` | Level for the JSON formatter installed at startup |
 | `HOST` | `127.0.0.1` | Read only by the `gateway` console script. `make dev` binds `127.0.0.1` |
 | `PORT` | `8000` | Read only by the `gateway` console script. `make dev` binds `8000` |
-| `API_KEYS` | the two `sk-gateway-…` demo keys | Bearer allowlist. On this branch the environment value must be a JSON array of strings. A comma-separated value raises `SettingsError` |
-| `IDEMPOTENCY_ENCRYPTION_KEY` | 64 hex characters, `0123456789abcdef` repeated | AES-GCM key for idempotency payloads. The default is public |
+| `API_KEYS` | the two `sk-gateway-…` demo keys | Bearer allowlist. A comma-separated string or a JSON array of strings both load. A value that starts with `[` is parsed as JSON. Blank entries are rejected. `APP_ENV=production` refuses the published demo keys |
+| `IDEMPOTENCY_ENCRYPTION_KEY` | 64 hex characters, `0123456789abcdef` repeated | AES-GCM key for idempotency payloads. The default is public. `APP_ENV=production` refuses that default |
 | `OPENAI_API_KEY` | `mock-openai-key` | Bearer token on the upstream chat-completions call. A real call needs a real key |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Prefix for `POST /chat/completions`. Any string is accepted |
 | `DEFAULT_MODEL_ALIAS` | `gpt-4o-mini` | Model name used when the request `model` is `default` or omitted |
@@ -485,7 +476,7 @@ Settings load from the environment and from `.env` in the current directory (`co
 | `REQUEST_DEADLINE_SECONDS` | `60` | Loaded onto settings. The repair loop uses `RetryBudget.deadline_seconds`, which stays `60` |
 | `MAX_PAYLOAD_BYTES` | `102400` | Enforced on the UTF-8 size of `input` |
 
-`.env.example` also sets `MAX_VALIDATION_REPAIRS`, `MAX_PROVIDER_RETRIES`, and `MAX_TOTAL_PROVIDER_CALLS`. Those names are not fields. `extra="ignore"` drops them. The numbers that actually bound a request are the `RetryBudget` defaults in the table in [How validation works](#how-validation-works).
+`.env.example` also sets `MAX_VALIDATION_REPAIRS`, `MAX_PROVIDER_RETRIES`, and `MAX_TOTAL_PROVIDER_CALLS`. Those names are not fields. `extra="ignore"` drops them. The numbers that actually bound a request are the `RetryBudget` defaults in the table in [How validation works](#how-validation-works). `.env.example` sets `POSTGRES_PASSWORD` for Docker Compose only. The application does not read it.
 
 `alembic` is a dependency. There is no `alembic.ini` and no versions directory. `SQLAlchemyGenerationRepository` exists and `get_repository()` never constructs it.
 
@@ -498,17 +489,18 @@ These show up in older docs, in `docker-compose.yml`, or as modules, and they ar
 | You might expect | What the code does |
 | :--- | :--- |
 | Postgres, pointed at by `DATABASE_URL` and by Compose | Audit and idempotency rows live in process memory. A restart clears them |
-| `/health/ready` proves the database | The handler checks that the registry is non-empty, then returns `"database": "connected"` |
+| `/health/ready` proves the database | The handler checks that the registry is non-empty, then returns `"database": "in_memory"` from the repository. It does not open a connection |
 | Alembic migrations | The package depends on Alembic. No migration project is checked in |
-| `REQUEST_DEADLINE_SECONDS` and the `MAX_*` repair keys change the loop | Only `MAX_PAYLOAD_BYTES` is enforced. The loop uses `RetryBudget()` defaults |
+| `REQUEST_DEADLINE_SECONDS` and the `MAX_*` repair keys change the loop | Only `MAX_PAYLOAD_BYTES` is enforced, and the raw-body cap is that value plus 4096. The loop uses `RetryBudget()` defaults |
 | Provider 429 and timeouts are retried with jitter | The orchestrator records the attempt and stops. `ResilientProviderWrapper` is unused |
 | A per-process rate limit | `RATE_LIMITED_BY_GATEWAY` is never raised |
-| `structured_generation_*` Prometheus series | `metrics.py` is never imported, so those collectors never register. `GET /metrics/` shows the default `python_*` collectors |
 | OpenTelemetry traces | Nothing in `src/` creates spans. `opentelemetry-api` is present because FastAPI depends on it |
-| `docker compose up` is a working stack | Compose starts Postgres and injects the comma-separated `API_KEYS`, which crashes this branch at import. The app would still ignore `DATABASE_URL` after the loader fix. Use `make dev` |
+| `docker compose up` is a working stack | Compose sets `APP_ENV=production` and injects the published demo `API_KEYS` and AES key. Settings refuse those values, so the gateway process exits and Compose restarts it. The app would still ignore `DATABASE_URL`. Published ports bind to `127.0.0.1`. Use `make dev` |
 | An offline provider on `POST /v1/generations` | Not implemented. `MockProvider` is for `demo.py` and tests. See [docs/PLAN.md](docs/PLAN.md) |
 
-`Implementation.md` is an earlier design note. Its header still says implementation has not started. Behavior for this tree is this README, [docs/architecture.md](docs/architecture.md), and the files under `src/`. Where `docs/architecture.md` describes provider retries, treat the table above as the code.
+Prometheus is wired. `create_app` constructs `PrometheusTelemetry`, which registers the `structured_generation_*` collectors, and a generation increments them. `GET /metrics` is a 307 to `/metrics/`. An idempotent replay returns before the orchestrator, so it does not increment those series.
+
+The original design spec is [docs/design/original-implementation-spec.md](docs/design/original-implementation-spec.md). A note at the top says it may be out of date, and the old header still says implementation has not started. Behavior for this tree is this README, [docs/architecture.md](docs/architecture.md), and the files under `src/`. Where `docs/architecture.md` describes provider retries, treat the table above as the code.
 
 ---
 
@@ -519,11 +511,10 @@ validated-JSON-agent/
 ├── demo.py                      # offline scripted demo (MockProvider)
 ├── Makefile
 ├── pyproject.toml
-├── .env.example                 # comma-separated API_KEYS; see Quick start
+├── .env.example                 # comma-separated API_KEYS; that form loads
 ├── Dockerfile
 ├── docker-compose.yml           # Postgres + gateway; app does not use the database
-├── Implementation.md            # earlier design note, not current behavior
-├── .github/workflows/ci.yml     # ruff, mypy, pytest
+├── .github/workflows/ci.yml     # ruff, mypy, pytest, import with .env.example
 ├── src/structured_output_gateway/
 │   ├── __init__.py              # __version__ == "1.0.0"
 │   ├── main.py                  # FastAPI app, request id, /metrics mount
@@ -556,8 +547,8 @@ validated-JSON-agent/
 │   │       └── support_ticket_v1.py
 │   ├── infrastructure/
 │   │   ├── observability/
-│   │   │   ├── logging.py       # JSON formatter; gateway routes do not emit audit lines
-│   │   │   └── metrics.py       # counters defined here are not registered
+│   │   │   ├── logging.py       # JSON formatter; secret-shaped text is scrubbed. Routes do not emit audit lines
+│   │   │   └── metrics.py       # structured_generation_* collectors, registered at startup
 │   │   ├── persistence/
 │   │   │   ├── encryption.py
 │   │   │   ├── models.py        # SQLAlchemy models, unused by the app factory
@@ -575,9 +566,13 @@ validated-JSON-agent/
 │   ├── conftest.py
 │   ├── integration/
 │   │   ├── test_api_routes.py
-│   │   └── test_orchestrator.py
+│   │   ├── test_orchestrator.py
+│   │   └── test_request_body_limit.py
 │   └── unit/
+│       ├── test_api_key_auth.py
+│       ├── test_config.py
 │       ├── test_encryption.py
+│       ├── test_logging.py
 │       ├── test_parser.py
 │       ├── test_policies.py
 │       ├── test_prompt_builder.py
@@ -586,6 +581,9 @@ validated-JSON-agent/
 │       └── test_validators.py
 └── docs/
     ├── architecture.md
+    ├── PLAN.md                  # follow-up features; not implemented
+    ├── design/
+    │   └── original-implementation-spec.md
     └── decisions/               # ADR-001 through ADR-015
 ```
 
@@ -595,7 +593,7 @@ There is no `tests/fixtures/` directory.
 
 ## Tests
 
-The suite does not call OpenAI and does not need Redis, Postgres, or an API key. On this branch `make test` reported `51 passed` and `85%` line coverage (`1266` statements, `184` missed). The coverage number is printed. Nothing fails the run because coverage is under a threshold. CI runs plain `pytest`, then ruff and mypy.
+The suite does not call OpenAI and does not need Redis, Postgres, or an API key. `make test` reported `113 passed` and `87%` line coverage (`1546` statements, `196` missed). The coverage number is printed. Nothing fails the run because coverage is under a threshold. CI runs `ruff check`, `ruff format --check`, `mypy src tests`, and plain `pytest`, then copies `.env.example` to `.env` and imports the app.
 
 ```bash
 . .venv/bin/activate
@@ -609,17 +607,21 @@ mypy src tests
 
 | File | What it locks in |
 | :--- | :--- |
-| `tests/unit/test_parser.py` | one object, fence stripping, empty input, bad syntax, array root, `NaN` / `Infinity` |
-| `tests/unit/test_schemas.py` | field bounds, email, currency, extra fields forbidden |
-| `tests/unit/test_validators.py` | invoice arithmetic and the security-ticket priority rule |
+| `tests/unit/test_parser.py` | one object, fence stripping, empty input, bad syntax, array root, `NaN` / `Infinity`, overflow, duplicate keys, deep nesting |
+| `tests/unit/test_schemas.py` | field bounds, email, currency, extra fields forbidden, no type coercion |
+| `tests/unit/test_validators.py` | invoice arithmetic, out-of-range amounts, and the security-ticket priority rule |
 | `tests/unit/test_policies.py` | repair budget, repeated-signature stop |
 | `tests/unit/test_registry.py` | the three v1 schemas, missing schema, disabled schema |
-| `tests/unit/test_prompt_builder.py` | `<source_text>` wrapping and repair feedback |
-| `tests/unit/test_encryption.py` | AES-GCM round trip and key length |
-| `tests/integration/test_orchestrator.py` | first-try success, JSON repair, invoice repair, no-progress stop |
-| `tests/integration/test_api_routes.py` | health, schema list, one generation, idempotency replay |
+| `tests/unit/test_prompt_builder.py` | `<source_text>` wrapping, delimiter rewrite, and repair feedback |
+| `tests/unit/test_encryption.py` | AES-GCM round trip, key length, and associated data |
+| `tests/unit/test_config.py` | `.env.example` loads, comma-separated and JSON `API_KEYS`, production refuses published secrets |
+| `tests/unit/test_api_key_auth.py` | blank keys rejected, an empty bearer rejected |
+| `tests/unit/test_logging.py` | bearer tokens and secret-shaped extras are scrubbed |
+| `tests/integration/test_orchestrator.py` | first-try success, JSON repair, invoice repair, no-progress stop, truncated `finish_reason` |
+| `tests/integration/test_api_routes.py` | health (`database` is `in_memory`), schema list, generation, per-key idempotency, metrics |
+| `tests/integration/test_request_body_limit.py` | raw body cap, and an `input` at the 100 KiB limit versus one byte over |
 
-The OpenAI adapter, the SQLAlchemy repository, and `metrics.py` are outside what this suite exercises. Adapter coverage on the `make test` report was about `30%`.
+The OpenAI adapter is about `30%` covered on that report. `SQLAlchemyGenerationRepository` is not what `get_repository()` constructs.
 
 ---
 
@@ -628,16 +630,15 @@ The OpenAI adapter, the SQLAlchemy repository, and `metrics.py` are outside what
 | What you see | What is going on | What to do |
 | :--- | :--- | :--- |
 | `cd: validated-JSON-Agent: No such file or directory` | The clone directory is `validated-JSON-agent` | `cd validated-JSON-agent` |
-| `SettingsError: error parsing value for field "api_keys"` | `.env` or the shell has a comma-separated `API_KEYS`. This branch needs a JSON array | `API_KEYS=["sk-gateway-demo-key-12345","sk-gateway-prod-key-67890"]` in `.env`, or export `API_KEYS='["k1","k2"]'`. Removing `.env` also works: the code defaults are the two demo keys |
-| `make test` fails at import after `cp .env.example .env` | Same `API_KEYS` parse error. CI never copies the example file, so CI stays green | Fix the line as above, or delete `.env` and rerun. `make test` needs no `.env` |
-| `make install` says a virtual environment already exists, exit 2 | `uv venv .venv --python 3.12` refuses to reuse `.venv` | Leave the existing venv. Reinstall packages with `. .venv/bin/activate && uv pip install -e ".[dev]"` |
+| `APP_ENV=production` and startup names the published demo keys or the published AES key | Production refuses the values shipped in source, `.env.example`, and `docker-compose.yml` | For local work leave `APP_ENV=development`. For a real deployment set `API_KEYS` and `IDEMPOTENCY_ENCRYPTION_KEY` to values that are not the published ones |
+| `api_keys must not contain blank entries` | A comma-separated value has an empty segment, or a JSON array contains `""` | Remove the blank entry. An empty allowlist is also rejected |
 | `sh: source: not found` | `/bin/sh` has no `source` | `. .venv/bin/activate` |
 | `POST /v1/generations` returns 502 `PROVIDER_AUTH_ERROR` | The server called OpenAI and the key was rejected. This is what the default key and `your-openai-api-key-here` do | Use `make demo` for the offline pipeline. Put a real key in `OPENAI_API_KEY` only when you mean to spend money |
 | `make dev` does not listen, or the port is busy | The recipe always binds `127.0.0.1:8000` | Stop the other process on 8000, or run uvicorn yourself on another port |
-| `/health/ready` says the database is connected | Schemas are loaded. The string is not a connection check | Expect the in-memory repository. `DATABASE_URL` is unused |
+| `/health/ready` says `"database": "in_memory"` | That is the repository in use. The handler does not open `DATABASE_URL` | Expect the in-memory store. A restart clears audit and idempotency rows |
 | Changing `REQUEST_DEADLINE_SECONDS` or `MAX_VALIDATION_REPAIRS` changes nothing | Those repair keys are not settings. The deadline setting is not passed into `RetryBudget` | The loop keeps the dataclass defaults (60s, 2 repairs, 5 calls) |
-| `/metrics` is a redirect, and `/metrics/` has no `structured_generation` series | The counters in `metrics.py` are never imported | You will see `python_gc_*` and `python_info` only |
-| `docker compose up` restarts the gateway forever | Compose sets the comma-separated `API_KEYS`, and the app ignores Postgres anyway | Use `make dev` |
+| `/metrics` is a redirect | The mount is `/metrics/` | Follow the redirect. The body includes `python_*` and `structured_generation_*`. The gateway series move when a generation runs |
+| `docker compose up` restarts the gateway | Compose sets `APP_ENV=production` with the published demo secrets, and the app ignores Postgres | Use `make dev` |
 
 ---
 
@@ -664,7 +665,8 @@ The OpenAI adapter, the SQLAlchemy repository, and `metrics.py` are outside what
 | [ADR-014](docs/decisions/ADR-014-startup-provider-schema-projection.md) | Build the provider schema when the registry is created |
 | [ADR-015](docs/decisions/ADR-015-bearer-api-key-authentication.md) | Static bearer allowlist |
 
-* [docs/PLAN.md](docs/PLAN.md) — follow-up work for students, including an offline provider for `POST /v1/generations`. Added by a separate PR. None of that list is implemented in this tree.
+* [docs/design/original-implementation-spec.md](docs/design/original-implementation-spec.md) — the original design spec. It may be out of date. The header still says implementation has not started.
+* [docs/PLAN.md](docs/PLAN.md) — follow-up work for students, including an offline provider for `POST /v1/generations`. None of that list is implemented. A generation on the HTTP route still needs a real `OPENAI_API_KEY`.
 
 ---
 
@@ -672,7 +674,7 @@ The OpenAI adapter, the SQLAlchemy repository, and `metrics.py` are outside what
 
 | Target | What it runs |
 | :--- | :--- |
-| `make install` | `uv venv .venv --python 3.12`, then `uv pip install -e ".[dev]"` |
+| `make install` | `uv venv .venv --python '>=3.12' --allow-existing`, then `uv pip install -e ".[dev]"`. A second run reuses `.venv` |
 | `make dev` | uvicorn with reload on `127.0.0.1:8000` |
 | `make test` | `pytest --cov=structured_output_gateway tests/` |
 | `make lint` | `ruff check src tests` |
