@@ -170,7 +170,7 @@ async def test_configured_request_deadline_prevents_provider_call() -> None:
         registry=registry,
         provider=mock_provider,
         repository=repo,
-        request_deadline_seconds=0.0,
+        deadline_seconds=0.0,
     )
 
     command = GenerationCommand(
