@@ -167,6 +167,11 @@ class StructuredGenerationService:
             except GatewayError as err:
                 parse_issues = err.details
                 last_failure_code = FailureCode.JSON_PARSE_ERROR
+            except Exception:
+                # Parse bugs must not leave the audit row RECEIVED.
+                last_failure_code = FailureCode.INTERNAL_ERROR
+                last_issues = []
+                break
 
             if parse_issues:
                 last_issues = parse_issues
@@ -219,6 +224,10 @@ class StructuredGenerationService:
                             layer="SCHEMA",
                         )
                     )
+            except Exception:
+                last_failure_code = FailureCode.INTERNAL_ERROR
+                last_issues = []
+                break
 
             if schema_issues:
                 last_issues = schema_issues
@@ -254,9 +263,14 @@ class StructuredGenerationService:
             assert validated_model is not None
 
             # Step C: Mechanical Business Validation
-            business_issues = schema_def.business_validator.validate(
-                validated_model, command.input_text
-            )
+            try:
+                business_issues = schema_def.business_validator.validate(
+                    validated_model, command.input_text
+                )
+            except Exception:
+                last_failure_code = FailureCode.INTERNAL_ERROR
+                last_issues = []
+                break
             if business_issues:
                 last_issues = business_issues
                 last_failure_code = FailureCode.BUSINESS_VALIDATION_ERROR

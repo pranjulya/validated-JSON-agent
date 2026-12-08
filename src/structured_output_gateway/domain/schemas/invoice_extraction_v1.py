@@ -6,8 +6,28 @@ from decimal import Decimal, InvalidOperation
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-DECIMAL_AT_MOST_2_PLACES = re.compile(r"^\d+(\.\d{1,2})?$")
-DECIMAL_AT_MOST_3_PLACES = re.compile(r"^\d+(\.\d{1,3})?$")
+# Coefficient length, not the integer-part length. The default Decimal context
+# has precision 28; a longer coefficient makes business arithmetic raise.
+MAX_SIGNIFICANT_DIGITS = 20
+
+
+def _decimal_pattern(max_fractional_digits: int) -> str:
+    """Non-negative decimal with no leading zero and a bounded coefficient.
+
+    Fractional digits count toward the coefficient, so each extra decimal place
+    shortens the longest allowed integer part. ``0`` and ``0.00`` stay valid.
+    """
+    parts = [rf"(?:0|[1-9]\d{{0,{MAX_SIGNIFICANT_DIGITS - 1}}})"]
+    for places in range(1, max_fractional_digits + 1):
+        integer_span = MAX_SIGNIFICANT_DIGITS - places - 1
+        parts.append(rf"(?:0|[1-9]\d{{0,{integer_span}}})\.\d{{{places}}}")
+    return "^(?:" + "|".join(parts) + ")$"
+
+
+DECIMAL_AT_MOST_2_PLACES_PATTERN = _decimal_pattern(2)
+DECIMAL_AT_MOST_3_PLACES_PATTERN = _decimal_pattern(3)
+DECIMAL_AT_MOST_2_PLACES = re.compile(DECIMAL_AT_MOST_2_PLACES_PATTERN)
+DECIMAL_AT_MOST_3_PLACES = re.compile(DECIMAL_AT_MOST_3_PLACES_PATTERN)
 CURRENCY_REGEX = re.compile(r"^[A-Z]{3}$")
 
 
@@ -27,15 +47,27 @@ class InvoiceLineItemV1(BaseModel):
     )
     quantity: str = Field(
         ...,
-        description="Quantity of items, non-zero positive decimal string with up to 3 fractional digits",
+        json_schema_extra={"pattern": DECIMAL_AT_MOST_3_PLACES_PATTERN},
+        description=(
+            "Quantity of items, a positive decimal string with at most 3 fractional digits "
+            "and at most 20 significant digits"
+        ),
     )
     unit_price: str = Field(
         ...,
-        description="Unit price per item as a non-negative decimal string with up to 2 fractional digits",
+        json_schema_extra={"pattern": DECIMAL_AT_MOST_2_PLACES_PATTERN},
+        description=(
+            "Unit price per item as a non-negative decimal string with at most 2 fractional "
+            "digits and at most 20 significant digits"
+        ),
     )
     line_total: str = Field(
         ...,
-        description="Calculated total for line item as a non-negative decimal string with up to 2 fractional digits",
+        json_schema_extra={"pattern": DECIMAL_AT_MOST_2_PLACES_PATTERN},
+        description=(
+            "Calculated total for line item as a non-negative decimal string with at most "
+            "2 fractional digits and at most 20 significant digits"
+        ),
     )
 
     @field_validator("quantity")
@@ -44,7 +76,8 @@ class InvoiceLineItemV1(BaseModel):
         trimmed = v.strip()
         if not DECIMAL_AT_MOST_3_PLACES.match(trimmed):
             raise ValueError(
-                "Quantity must be a positive decimal string with at most 3 decimal places"
+                "Quantity must be a positive decimal string with at most 3 decimal places "
+                f"and at most {MAX_SIGNIFICANT_DIGITS} significant digits"
             )
         try:
             d = Decimal(trimmed)
@@ -60,7 +93,8 @@ class InvoiceLineItemV1(BaseModel):
         trimmed = v.strip()
         if not DECIMAL_AT_MOST_2_PLACES.match(trimmed):
             raise ValueError(
-                "Amount must be a non-negative decimal string with at most 2 decimal places"
+                "Amount must be a non-negative decimal string with at most 2 decimal places "
+                f"and at most {MAX_SIGNIFICANT_DIGITS} significant digits"
             )
         try:
             d = Decimal(trimmed)
@@ -101,15 +135,18 @@ class InvoiceExtractionV1(BaseModel):
     )
     subtotal: str = Field(
         ...,
-        description="Sum of all line items before tax",
+        json_schema_extra={"pattern": DECIMAL_AT_MOST_2_PLACES_PATTERN},
+        description="Sum of all line items before tax, at most 20 significant digits",
     )
     tax: str = Field(
         ...,
-        description="Applicable tax amount",
+        json_schema_extra={"pattern": DECIMAL_AT_MOST_2_PLACES_PATTERN},
+        description="Applicable tax amount, at most 20 significant digits",
     )
     total: str = Field(
         ...,
-        description="Final total invoice amount (subtotal + tax)",
+        json_schema_extra={"pattern": DECIMAL_AT_MOST_2_PLACES_PATTERN},
+        description="Final total invoice amount (subtotal + tax), at most 20 significant digits",
     )
 
     @field_validator("currency")
@@ -126,7 +163,8 @@ class InvoiceExtractionV1(BaseModel):
         trimmed = v.strip()
         if not DECIMAL_AT_MOST_2_PLACES.match(trimmed):
             raise ValueError(
-                "Total amounts must be non-negative decimals with at most 2 decimal places"
+                "Total amounts must be non-negative decimals with at most 2 decimal places "
+                f"and at most {MAX_SIGNIFICANT_DIGITS} significant digits"
             )
         try:
             d = Decimal(trimmed)
