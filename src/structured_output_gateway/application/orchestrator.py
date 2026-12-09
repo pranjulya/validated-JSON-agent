@@ -42,49 +42,23 @@ class StructuredGenerationService:
         repository: GenerationRepositoryPort,
         clock: ClockPort | None = None,
         telemetry: TelemetryPort | None = None,
+        deadline_seconds: float = 60.0,
+        max_validation_repairs: int = 2,
+        max_total_provider_calls: int = 5,
     ) -> None:
         self._registry = registry
         self._provider = provider
         self._repository = repository
         self._clock = clock or SystemClock()
         self._telemetry = telemetry or NoOpTelemetry()
+        self._deadline_seconds = deadline_seconds
+        self._max_validation_repairs = max_validation_repairs
+        self._max_total_provider_calls = max_total_provider_calls
 
-    def _record_request(self, command: GenerationCommand, status: str, latency_ms: float) -> None:
-        self._telemetry.record_request_metric(
-            command.schema_name, command.schema_version, status, latency_ms
-        )
-
-    def _record_provider_call(self, command: GenerationCommand, response: ProviderResponse) -> None:
-        outcome = (
-            "success"
-            if response.success
-            else (response.failure_code or FailureCode.PROVIDER_UNAVAILABLE).value
-        )
-        self._telemetry.record_provider_call_metric(
-            provider=command.provider_alias,
-            model=command.model_alias,
-            outcome=outcome,
-            latency_ms=response.usage.latency_ms,
-        )
-
-    def _record_validation_outcome(
-        self,
-        command: GenerationCommand,
-        issues: list[ValidationIssue],
-        disposition: RetryDisposition,
-    ) -> None:
+    def _record_issues(self, command: GenerationCommand, issues: list[ValidationIssue]) -> None:
         for issue in issues:
             self._telemetry.record_validation_failure_metric(
-                schema_name=command.schema_name,
-                schema_version=command.schema_version,
-                layer=issue.layer,
-                issue_code=issue.code,
-            )
-        if disposition == RetryDisposition.VALIDATION_REPAIR:
-            self._telemetry.record_repair_metric(
-                schema_name=command.schema_name,
-                schema_version=command.schema_version,
-                outcome="attempted",
+                command.schema_name, command.schema_version, issue.layer, issue.code
             )
 
     async def execute(self, command: GenerationCommand) -> GenerationResult:
@@ -103,18 +77,18 @@ class StructuredGenerationService:
         try:
             await self._repository.record_request_received(command, input_fingerprint)
         except Exception as err:
-            self._record_request(
-                command,
-                FailureCode.PERSISTENCE_ERROR.value,
-                (self._clock.monotonic() - start_time) * 1000.0,
-            )
             raise GatewayError(
                 code=FailureCode.PERSISTENCE_ERROR,
                 message="Failed to initialize request audit log. Generation aborted.",
             ) from err
 
         # 4. Initialize budgets and loop state
-        budget = RetryBudget(start_time=start_time)
+        budget = RetryBudget(
+            start_time=start_time,
+            deadline_seconds=self._deadline_seconds,
+            max_validation_repairs=self._max_validation_repairs,
+            max_total_provider_calls=self._max_total_provider_calls,
+        )
         progress_detector = NoProgressDetector()
 
         total_input_tokens = 0
@@ -170,7 +144,12 @@ class StructuredGenerationService:
             provider_calls += 1
             budget.record_provider_call()
             provider_resp: ProviderResponse = await self._provider.generate(provider_req)
-            self._record_provider_call(command, provider_resp)
+            self._telemetry.record_provider_call_metric(
+                command.provider_alias,
+                command.model_alias,
+                "success" if provider_resp.success else str(provider_resp.failure_code),
+                provider_resp.usage.latency_ms,
+            )
 
             if provider_resp.usage.input_tokens:
                 total_input_tokens += provider_resp.usage.input_tokens
@@ -214,13 +193,13 @@ class StructuredGenerationService:
 
             if parse_issues:
                 last_issues = parse_issues
+                self._record_issues(command, last_issues)
                 progress_ok = progress_detector.check_and_record(
                     None, prior_output_str, last_issues
                 )
                 disposition = RetryPolicy.decide(
                     FailureCode.JSON_PARSE_ERROR, budget, last_issues, progress_ok
                 )
-                self._record_validation_outcome(command, last_issues, disposition)
 
                 attempt_record = AttemptRecord(
                     request_id=request_id,
@@ -267,13 +246,13 @@ class StructuredGenerationService:
 
             if schema_issues:
                 last_issues = schema_issues
+                self._record_issues(command, last_issues)
                 progress_ok = progress_detector.check_and_record(
                     parsed_data, prior_output_str, last_issues
                 )
                 disposition = RetryPolicy.decide(
                     FailureCode.SCHEMA_VALIDATION_ERROR, budget, last_issues, progress_ok
                 )
-                self._record_validation_outcome(command, last_issues, disposition)
 
                 attempt_record = AttemptRecord(
                     request_id=request_id,
@@ -305,6 +284,7 @@ class StructuredGenerationService:
             )
             if business_issues:
                 last_issues = business_issues
+                self._record_issues(command, last_issues)
                 last_failure_code = FailureCode.BUSINESS_VALIDATION_ERROR
                 progress_ok = progress_detector.check_and_record(
                     parsed_data, prior_output_str, last_issues
@@ -312,7 +292,6 @@ class StructuredGenerationService:
                 disposition = RetryPolicy.decide(
                     FailureCode.BUSINESS_VALIDATION_ERROR, budget, last_issues, progress_ok
                 )
-                self._record_validation_outcome(command, last_issues, disposition)
 
                 attempt_record = AttemptRecord(
                     request_id=request_id,
@@ -376,15 +355,21 @@ class StructuredGenerationService:
                     continue
 
             if not commit_succeeded:
-                self._record_request(
-                    command, FailureCode.PERSISTENCE_ERROR.value, final_usage.latency_ms
-                )
                 raise GatewayError(
                     code=FailureCode.PERSISTENCE_ERROR,
                     message="Failed to persist generation success record to audit database.",
                 )
 
-            self._record_request(command, "success", final_usage.latency_ms)
+            self._telemetry.record_request_metric(
+                command.schema_name,
+                command.schema_version,
+                "success",
+                final_usage.latency_ms,
+            )
+            if validation_retries:
+                self._telemetry.record_repair_metric(
+                    command.schema_name, command.schema_version, "repaired"
+                )
 
             # Return canonical serialization from validated Pydantic model
             return GenerationResult(
@@ -421,14 +406,20 @@ class StructuredGenerationService:
             else last_failure_code
         )
 
+        self._telemetry.record_request_metric(
+            command.schema_name, command.schema_version, "failure", final_usage.latency_ms
+        )
+        if validation_retries:
+            self._telemetry.record_repair_metric(
+                command.schema_name, command.schema_version, "exhausted"
+            )
+
         try:
             await self._repository.complete_failure(
                 request_id, terminal_code, final_metadata, final_usage
             )
         except Exception:
             pass
-
-        self._record_request(command, terminal_code.value, final_usage.latency_ms)
 
         raise GatewayError(
             code=terminal_code,
