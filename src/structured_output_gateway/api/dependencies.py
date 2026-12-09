@@ -38,6 +38,9 @@ def build_provider(settings: AppSettings) -> LLMProviderPort:
     )
 
 
+# Compared once when the allowlist is empty so the check still touches compare_digest.
+_DUMMY_API_KEY = b"structured-output-gateway-dummy-api-key"
+
 _settings = AppSettings()
 _registry = create_default_registry()
 _repository: GenerationRepositoryPort = InMemoryGenerationRepository()
@@ -81,6 +84,20 @@ def repository_is_overridden() -> bool:
     return _repository_overridden
 
 
+def _allowlist_contains(token: str, api_keys: list[str]) -> bool:
+    """Return whether token equals any key. Every key is compared; no early return."""
+    token_bytes = token.encode("utf-8")
+    if not api_keys:
+        hmac.compare_digest(token_bytes, _DUMMY_API_KEY)
+        return False
+
+    matched = False
+    for key in api_keys:
+        if hmac.compare_digest(token_bytes, key.encode("utf-8")):
+            matched = True
+    return matched
+
+
 async def authenticate_client(
     authorization: str | None = Header(default=None),
 ) -> str:
@@ -99,7 +116,8 @@ async def authenticate_client(
         )
 
     token = parts[1].strip()
-    if token not in _settings.api_keys:
+    # Blank tokens fail before the allowlist scan, including when "" is configured.
+    if not token or not _allowlist_contains(token, _settings.api_keys):
         raise GatewayError(
             code=FailureCode.AUTHENTICATION_FAILED,
             message="Provided API key is not authorized.",
