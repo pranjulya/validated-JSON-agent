@@ -1,5 +1,6 @@
 """FastAPI application factory and lifecycle management."""
 
+import logging
 import uuid
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
@@ -11,7 +12,12 @@ from fastapi.exceptions import RequestValidationError
 from prometheus_client import make_asgi_app
 
 from structured_output_gateway import __version__
-from structured_output_gateway.api.dependencies import get_registry, get_settings
+from structured_output_gateway.api.dependencies import (
+    get_registry,
+    get_settings,
+    repository_is_overridden,
+    set_repository,
+)
 from structured_output_gateway.api.errors import (
     gateway_error_handler,
     unhandled_exception_handler,
@@ -24,6 +30,11 @@ from structured_output_gateway.domain.failures import GatewayError
 from structured_output_gateway.infrastructure.observability.logging import (
     configure_structured_logging,
 )
+from structured_output_gateway.infrastructure.persistence.repository import (
+    SQLAlchemyGenerationRepository,
+)
+
+logger = logging.getLogger("structured_output_gateway")
 
 
 @asynccontextmanager
@@ -38,7 +49,22 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     if not schemas:
         raise RuntimeError("Startup failed: No valid schemas loaded in registry.")
 
+    sql_repo: SQLAlchemyGenerationRepository | None = None
+    if not repository_is_overridden():
+        sql_repo = SQLAlchemyGenerationRepository.from_url(settings.database_url)
+        await sql_repo.initialize()
+        set_repository(sql_repo)
+        logger.info("Audit database ready")
+    if settings.use_mock_provider:
+        logger.warning(
+            "No real OPENAI_API_KEY configured: using the offline rule-based DemoProvider "
+            "(not an LLM). Set OPENAI_API_KEY to call a real model."
+        )
+
     yield
+
+    if sql_repo is not None:
+        await sql_repo.dispose()
 
 
 def create_app() -> FastAPI:
