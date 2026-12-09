@@ -58,12 +58,37 @@ class AppSettings(BaseSettings):
     @field_validator("api_keys", mode="before")
     @classmethod
     def parse_api_keys(cls, v: str | list[str]) -> list[str]:
+        # NoDecode leaves JSON arrays as raw strings. Decode them here so a blank
+        # entry still fails closed, the same as comma-separated and list inputs.
+        raw_items: list[object] = []
         if isinstance(v, str):
             text = v.strip()
             if text.startswith("["):
-                return _parse_json_api_keys(text)
-            return [key.strip() for key in text.split(",") if key.strip()]
-        return v
+                try:
+                    decoded: object = json.loads(text)
+                except json.JSONDecodeError as exc:
+                    raise ValueError("api_keys JSON value must be a list of strings") from exc
+                if not isinstance(decoded, list):
+                    raise ValueError("api_keys JSON value must be a list of strings")
+                raw_items.extend(decoded)
+            else:
+                raw_items.extend(text.split(","))
+        elif isinstance(v, list):
+            raw_items.extend(v)
+        else:
+            raise ValueError("api_keys must be a comma-separated string or a list of strings")
+
+        keys: list[str] = []
+        for item in raw_items:
+            if not isinstance(item, str):
+                raise ValueError("api_keys entries must be strings")
+            key = item.strip()
+            if not key:
+                raise ValueError("api_keys must not contain blank entries")
+            keys.append(key)
+        if not keys:
+            raise ValueError("api_keys allowlist must not be empty")
+        return keys
 
     @model_validator(mode="after")
     def reject_demo_secrets_in_production(self) -> "AppSettings":
@@ -81,18 +106,3 @@ class AppSettings(BaseSettings):
         if self.provider_mode == "openai":
             return False
         return self.openai_api_key.strip() in PLACEHOLDER_PROVIDER_KEYS
-
-
-def _parse_json_api_keys(text: str) -> list[str]:
-    """Parse an API_KEYS JSON array into a list of non-empty strings."""
-    parsed: object = json.loads(text)
-    if not isinstance(parsed, list):
-        raise ValueError("API_KEYS JSON value must be a list of strings")
-    keys: list[str] = []
-    for item in parsed:
-        if not isinstance(item, str):
-            raise ValueError("API_KEYS JSON value must be a list of strings")
-        stripped = item.strip()
-        if stripped:
-            keys.append(stripped)
-    return keys
