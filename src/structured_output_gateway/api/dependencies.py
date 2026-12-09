@@ -13,7 +13,9 @@ from structured_output_gateway.infrastructure.providers.demo_provider import Dem
 from structured_output_gateway.infrastructure.providers.openai_adapter import (
     OpenAIStructuredOutputAdapter,
 )
-from structured_output_gateway.infrastructure.providers.resilience import ResilientProviderWrapper
+from structured_output_gateway.infrastructure.providers.resilience import (
+    ResilientProviderWrapper,
+)
 from structured_output_gateway.ports.provider import LLMProviderPort
 from structured_output_gateway.ports.repository import GenerationRepositoryPort
 from structured_output_gateway.ports.telemetry import TelemetryPort
