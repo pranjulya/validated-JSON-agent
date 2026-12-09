@@ -106,6 +106,53 @@ class TestInvoiceBusinessValidator:
         issues = validator.validate(model)
         assert any(i.code == "INVOICE_TOTAL_MISMATCH" for i in issues)
 
+    def test_schema_valid_long_decimal_is_out_of_range(self) -> None:
+        """A schema-valid product that exceeds Decimal precision must not raise."""
+        validator = InvoiceExtractionBusinessValidatorV1()
+        # 20 significant digits on each factor: the product does not fit in
+        # the default precision-28 context, but both strings match the schema.
+        quantity = "9" * 17 + ".999"
+        unit_price = "9" * 18 + ".99"
+        model = InvoiceExtractionV1(
+            invoice_number="INV",
+            invoice_date=date(2026, 8, 14),
+            currency="USD",
+            line_items=[
+                InvoiceLineItemV1(
+                    description="X",
+                    quantity=quantity,
+                    unit_price=unit_price,
+                    line_total="0.00",
+                )
+            ],
+            subtotal="0.00",
+            tax="0.00",
+            total="0.00",
+        )
+        issues = validator.validate(model)
+        assert any(issue.code == "INVOICE_AMOUNT_OUT_OF_RANGE" for issue in issues)
+
+    def test_twenty_digit_amount_matches(self) -> None:
+        validator = InvoiceExtractionBusinessValidatorV1()
+        amount = "9" * 20
+        model = InvoiceExtractionV1(
+            invoice_number="INV",
+            invoice_date=date(2026, 8, 14),
+            currency="USD",
+            line_items=[
+                InvoiceLineItemV1(
+                    description="X",
+                    quantity=amount,
+                    unit_price="1.00",
+                    line_total=amount,
+                )
+            ],
+            subtotal=amount,
+            tax="0.00",
+            total=amount,
+        )
+        assert validator.validate(model) == []
+
 
 class TestSupportTicketBusinessValidator:
     def test_security_ticket_with_high_priority_valid(self) -> None:
