@@ -3,7 +3,7 @@
 import hashlib
 import json
 import uuid
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, Header, Request, status
 from fastapi.responses import JSONResponse
@@ -15,6 +15,7 @@ from structured_output_gateway.api.dependencies import (
     get_registry,
     get_repository,
     get_settings,
+    get_telemetry,
 )
 from structured_output_gateway.application.orchestrator import StructuredGenerationService
 from structured_output_gateway.config import AppSettings
@@ -24,6 +25,7 @@ from structured_output_gateway.domain.types import GenerationCommand
 from structured_output_gateway.infrastructure.persistence.encryption import PayloadEncryptor
 from structured_output_gateway.ports.provider import LLMProviderPort
 from structured_output_gateway.ports.repository import GenerationRepositoryPort, IdempotencyRecord
+from structured_output_gateway.ports.telemetry import TelemetryPort
 
 router = APIRouter(prefix="/v1/generations", tags=["Generations"])
 
@@ -47,6 +49,7 @@ async def generate_structured_output(
     registry: SchemaRegistry = Depends(get_registry),
     repository: GenerationRepositoryPort = Depends(get_repository),
     provider: LLMProviderPort = Depends(get_provider),
+    telemetry: TelemetryPort = Depends(get_telemetry),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     correlation_id: str | None = Header(default=None, alias="X-Correlation-ID"),
 ) -> JSONResponse:
@@ -98,6 +101,10 @@ async def generate_structured_output(
         registry=registry,
         provider=provider,
         repository=repository,
+        telemetry=telemetry,
+        deadline_seconds=settings.request_deadline_seconds,
+        max_validation_repairs=settings.max_validation_repairs,
+        max_total_provider_calls=settings.max_total_provider_calls,
     )
 
     command = GenerationCommand(
@@ -133,8 +140,6 @@ async def generate_structured_output(
     if idempotency_key:
         idempotency_key_hash = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
         encrypted_str = encryptor.encrypt(json.dumps(response_payload))
-        from datetime import datetime, timedelta
-
         await repository.save_idempotency_record(
             IdempotencyRecord(
                 client_id=client_id,
