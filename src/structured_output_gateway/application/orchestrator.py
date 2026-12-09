@@ -31,6 +31,11 @@ from structured_output_gateway.ports.provider import (
 from structured_output_gateway.ports.repository import AttemptRecord, GenerationRepositoryPort
 from structured_output_gateway.ports.telemetry import NoOpTelemetry, TelemetryPort
 
+# Finish reasons that mean the provider cut the output off at the token cap.
+# OpenAI-compatible adapters report this as "length". A truncated payload can
+# still be syntactically valid JSON, so it must not be trusted as success.
+_TRUNCATION_FINISH_REASONS = frozenset({"length"})
+
 
 class StructuredGenerationService:
     """Coordinates generation, multi-layer validation, reason-aware repair, and durable audit."""
@@ -179,17 +184,34 @@ class StructuredGenerationService:
                 json.dumps(provider_resp.parsed_json) if provider_resp.parsed_json else ""
             )
 
-            # Step A: Strict JSON Parsing
+            # Step A: Strict JSON Parsing.
+            # A token-cap stop is a failure even when the text parses: the model
+            # may have closed the object early. Repair it like other parse defects.
             parsed_data: dict[str, Any] | None = None
             parse_issues: list[ValidationIssue] = []
-            try:
-                parsed_data = ResponseParser.parse(
-                    raw_text=provider_resp.raw_text,
-                    pre_parsed=provider_resp.parsed_json,
-                )
-            except GatewayError as err:
-                parse_issues = err.details
+            finish_reason = (provider_resp.finish_reason or "").strip().lower()
+            if finish_reason in _TRUNCATION_FINISH_REASONS:
+                parse_issues = [
+                    ValidationIssue(
+                        code="TRUNCATED_OUTPUT",
+                        message=(
+                            "Provider output hit the token limit and was truncated. "
+                            "Emit one complete JSON object."
+                        ),
+                        repairable=True,
+                        layer="PARSE",
+                    )
+                ]
                 last_failure_code = FailureCode.JSON_PARSE_ERROR
+            else:
+                try:
+                    parsed_data = ResponseParser.parse(
+                        raw_text=provider_resp.raw_text,
+                        pre_parsed=provider_resp.parsed_json,
+                    )
+                except GatewayError as err:
+                    parse_issues = err.details
+                    last_failure_code = FailureCode.JSON_PARSE_ERROR
 
             if parse_issues:
                 last_issues = parse_issues
