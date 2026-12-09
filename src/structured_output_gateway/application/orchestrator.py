@@ -47,12 +47,24 @@ class StructuredGenerationService:
         repository: GenerationRepositoryPort,
         clock: ClockPort | None = None,
         telemetry: TelemetryPort | None = None,
+        deadline_seconds: float = 60.0,
+        max_validation_repairs: int = 2,
+        max_total_provider_calls: int = 5,
     ) -> None:
         self._registry = registry
         self._provider = provider
         self._repository = repository
         self._clock = clock or SystemClock()
         self._telemetry = telemetry or NoOpTelemetry()
+        self._deadline_seconds = deadline_seconds
+        self._max_validation_repairs = max_validation_repairs
+        self._max_total_provider_calls = max_total_provider_calls
+
+    def _record_issues(self, command: GenerationCommand, issues: list[ValidationIssue]) -> None:
+        for issue in issues:
+            self._telemetry.record_validation_failure_metric(
+                command.schema_name, command.schema_version, issue.layer, issue.code
+            )
 
     async def execute(self, command: GenerationCommand) -> GenerationResult:
         """Execute end-to-end structured generation workflow."""
@@ -76,7 +88,12 @@ class StructuredGenerationService:
             ) from err
 
         # 4. Initialize budgets and loop state
-        budget = RetryBudget(start_time=start_time)
+        budget = RetryBudget(
+            start_time=start_time,
+            deadline_seconds=self._deadline_seconds,
+            max_validation_repairs=self._max_validation_repairs,
+            max_total_provider_calls=self._max_total_provider_calls,
+        )
         progress_detector = NoProgressDetector()
 
         total_input_tokens = 0
@@ -132,6 +149,12 @@ class StructuredGenerationService:
             provider_calls += 1
             budget.record_provider_call()
             provider_resp: ProviderResponse = await self._provider.generate(provider_req)
+            self._telemetry.record_provider_call_metric(
+                command.provider_alias,
+                command.model_alias,
+                "success" if provider_resp.success else str(provider_resp.failure_code),
+                provider_resp.usage.latency_ms,
+            )
 
             if provider_resp.usage.input_tokens:
                 total_input_tokens += provider_resp.usage.input_tokens
@@ -192,6 +215,7 @@ class StructuredGenerationService:
 
             if parse_issues:
                 last_issues = parse_issues
+                self._record_issues(command, last_issues)
                 progress_ok = progress_detector.check_and_record(
                     None, prior_output_str, last_issues
                 )
@@ -244,6 +268,7 @@ class StructuredGenerationService:
 
             if schema_issues:
                 last_issues = schema_issues
+                self._record_issues(command, last_issues)
                 progress_ok = progress_detector.check_and_record(
                     parsed_data, prior_output_str, last_issues
                 )
@@ -281,6 +306,7 @@ class StructuredGenerationService:
             )
             if business_issues:
                 last_issues = business_issues
+                self._record_issues(command, last_issues)
                 last_failure_code = FailureCode.BUSINESS_VALIDATION_ERROR
                 progress_ok = progress_detector.check_and_record(
                     parsed_data, prior_output_str, last_issues
@@ -356,6 +382,17 @@ class StructuredGenerationService:
                     message="Failed to persist generation success record to audit database.",
                 )
 
+            self._telemetry.record_request_metric(
+                command.schema_name,
+                command.schema_version,
+                "success",
+                final_usage.latency_ms,
+            )
+            if validation_retries:
+                self._telemetry.record_repair_metric(
+                    command.schema_name, command.schema_version, "repaired"
+                )
+
             # Return canonical serialization from validated Pydantic model
             return GenerationResult(
                 request_id=request_id,
@@ -390,6 +427,14 @@ class StructuredGenerationService:
             )
             else last_failure_code
         )
+
+        self._telemetry.record_request_metric(
+            command.schema_name, command.schema_version, "failure", final_usage.latency_ms
+        )
+        if validation_retries:
+            self._telemetry.record_repair_metric(
+                command.schema_name, command.schema_version, "exhausted"
+            )
 
         try:
             await self._repository.complete_failure(
