@@ -304,3 +304,38 @@ async def test_unbound_idempotency_ciphertext_is_not_replayed(
     assert replay.json()["error"]["code"] == "INTERNAL_ERROR"
     assert replay.headers.get("X-Idempotent-Replay") != "true"
     assert "stolen@evil.com" not in replay.text
+
+
+@pytest.mark.asyncio
+async def test_demo_provider_serves_invoice_example_from_readme(
+    auth_headers: dict[str, str],
+) -> None:
+    from httpx import ASGITransport
+
+    from structured_output_gateway.api.dependencies import set_provider
+    from structured_output_gateway.infrastructure.providers.demo_provider import DemoProvider
+    from structured_output_gateway.main import create_app
+
+    set_provider(DemoProvider())
+    transport = ASGITransport(app=create_app())
+    async with AsyncClient(transport=transport, base_url="http://testserver") as client:
+        text = (
+            "Invoice INV-9021 issued on 2026-08-20 in USD. Items: 3x Cloud Server at $40.00 each "
+            "($120.00), 1x Setup Fee at $50.00 ($50.00). Subtotal $170.00, Tax $17.00, Total $187.00."
+        )
+        resp = await client.post(
+            "/v1/generations",
+            headers=auth_headers,
+            json={"schema_name": "invoice_extraction", "schema_version": "1", "input": text},
+        )
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["data"]["total"] == "187.00"
+        assert resp.json()["data"]["invoice_number"] == "INV-9021"
+
+        resp = await client.post(
+            "/v1/generations",
+            headers=auth_headers,
+            json={"schema_name": "customer_profile", "schema_version": "1", "input": "no data"},
+        )
+        assert resp.status_code == 422
+        assert resp.json()["error"]["code"] == "VALIDATION_RETRY_EXHAUSTED"
