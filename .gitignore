@@ -103,5 +103,6 @@ Desktop.ini
 .cline/
 .amazonq/
 
-# Local logs
+# Local logs and the default SQLite database
 *.log
+gateway.db*
