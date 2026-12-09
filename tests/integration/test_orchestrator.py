@@ -159,3 +159,29 @@ async def test_repeated_failure_halts_on_no_progress() -> None:
 
     assert exc_info.value.code == FailureCode.VALIDATION_RETRY_EXHAUSTED
     assert len(mock_provider.recorded_requests) == 2  # Stopped early without infinite attempts
+
+
+@pytest.mark.asyncio
+async def test_configured_request_deadline_prevents_provider_call() -> None:
+    registry = create_default_registry()
+    repo = InMemoryGenerationRepository()
+    mock_provider = MockProvider()
+    service = StructuredGenerationService(
+        registry=registry,
+        provider=mock_provider,
+        repository=repo,
+        deadline_seconds=0.0,
+    )
+
+    command = GenerationCommand(
+        schema_name="customer_profile",
+        schema_version="1",
+        input_text="No provider call should be attempted.",
+        request_id="req_test_deadline",
+    )
+
+    with pytest.raises(GatewayError) as exc_info:
+        await service.execute(command)
+
+    assert exc_info.value.code == FailureCode.DEADLINE_EXCEEDED
+    assert mock_provider.recorded_requests == []
