@@ -268,6 +268,42 @@ async def test_finish_reason_length_retries_then_accepts_complete_output() -> No
 
 
 @pytest.mark.asyncio
+async def test_deeply_nested_json_records_failure_audit() -> None:
+    raw = '{"a":' * 20_000 + "1" + "}" * 20_000
+    registry = create_default_registry()
+    repo = InMemoryGenerationRepository()
+    mock_provider = MockProvider(
+        responses=[
+            ProviderResponse(success=True, raw_text=raw),
+            ProviderResponse(success=True, raw_text=raw),
+        ]
+    )
+    service = StructuredGenerationService(
+        registry=registry, provider=mock_provider, repository=repo
+    )
+
+    command = GenerationCommand(
+        schema_name="customer_profile",
+        schema_version="1",
+        input_text="provider returned a deeply nested object",
+        request_id="req_deep_nest",
+    )
+
+    with pytest.raises(GatewayError) as exc_info:
+        await service.execute(command)
+
+    assert exc_info.value.code == FailureCode.VALIDATION_RETRY_EXHAUSTED
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.details[0].code == "NESTING_TOO_DEEP"
+    assert exc_info.value.details[0].layer == "PARSE"
+    stored = repo.requests["req_deep_nest"]
+    assert stored["status"] == "FAILED"
+    assert stored["terminal_failure_code"] == FailureCode.VALIDATION_RETRY_EXHAUSTED.value
+    assert repo.attempts
+    assert all(attempt.failure_code == FailureCode.JSON_PARSE_ERROR for attempt in repo.attempts)
+
+
+@pytest.mark.asyncio
 async def test_schema_valid_long_decimal_reaches_terminal_state() -> None:
     """A schema-valid long decimal must fail validation instead of crashing.
 
