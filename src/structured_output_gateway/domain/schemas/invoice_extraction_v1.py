@@ -1,7 +1,7 @@
 """Schema definition for invoice_extraction:v1."""
 
 import re
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -29,6 +29,7 @@ DECIMAL_AT_MOST_3_PLACES_PATTERN = _decimal_pattern(3)
 DECIMAL_AT_MOST_2_PLACES = re.compile(DECIMAL_AT_MOST_2_PLACES_PATTERN)
 DECIMAL_AT_MOST_3_PLACES = re.compile(DECIMAL_AT_MOST_3_PLACES_PATTERN)
 CURRENCY_REGEX = re.compile(r"^[A-Z]{3}$")
+ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 class InvoiceLineItemV1(BaseModel):
@@ -149,13 +150,31 @@ class InvoiceExtractionV1(BaseModel):
         description="Final total invoice amount (subtotal + tax), at most 20 significant digits",
     )
 
-    @field_validator("currency")
+    @field_validator("invoice_date", mode="before")
     @classmethod
-    def validate_currency(cls, v: str) -> str:
-        trimmed = v.strip().upper()
-        if not CURRENCY_REGEX.match(trimmed):
-            raise ValueError("Currency must be a 3-letter uppercase code (e.g. USD, EUR, GBP)")
-        return trimmed
+    def reject_rewritten_invoice_date(cls, value: object) -> object:
+        """Accept a real calendar date only. Datetimes must not be stored as a date."""
+        if isinstance(value, datetime):
+            raise ValueError("Invoice date must be a calendar date in YYYY-MM-DD form")
+        if isinstance(value, date):
+            return value
+        if isinstance(value, str) and ISO_DATE.fullmatch(value):
+            try:
+                date.fromisoformat(value)
+            except ValueError as err:
+                raise ValueError(
+                    "Invoice date must be a real calendar date in YYYY-MM-DD form"
+                ) from err
+            return value
+        raise ValueError("Invoice date must be a calendar date in YYYY-MM-DD form")
+
+    @field_validator("currency", mode="before")
+    @classmethod
+    def validate_currency(cls, value: object) -> str:
+        # Match the raw token. The public schema requires uppercase and does not case-fold.
+        if isinstance(value, str) and CURRENCY_REGEX.fullmatch(value):
+            return value
+        raise ValueError("Currency must be a 3-letter uppercase code (e.g. USD, EUR, GBP)")
 
     @field_validator("subtotal", "tax", "total")
     @classmethod

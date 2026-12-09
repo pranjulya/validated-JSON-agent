@@ -268,6 +268,35 @@ async def test_finish_reason_length_retries_then_accepts_complete_output() -> No
 
 
 @pytest.mark.asyncio
+async def test_coerced_profile_is_not_returned_as_trusted_output() -> None:
+    raw = '{"name":"Ann","email":"Evil <victim@corp.com>","age":true}'
+    registry = create_default_registry()
+    repo = InMemoryGenerationRepository()
+    mock_provider = MockProvider(
+        responses=[
+            ProviderResponse(success=True, raw_text=raw),
+            ProviderResponse(success=True, raw_text=raw),
+        ]
+    )
+    service = StructuredGenerationService(
+        registry=registry, provider=mock_provider, repository=repo
+    )
+    command = GenerationCommand(
+        schema_name="customer_profile",
+        schema_version="1",
+        input_text="x",
+        request_id="r",
+    )
+
+    try:
+        result = await service.execute(command)
+    except GatewayError as err:
+        assert err.code == FailureCode.VALIDATION_RETRY_EXHAUSTED
+    else:
+        pytest.fail(f"coerced payload was accepted: {result.data}")
+
+
+@pytest.mark.asyncio
 async def test_deeply_nested_json_records_failure_audit() -> None:
     raw = '{"a":' * 20_000 + "1" + "}" * 20_000
     registry = create_default_registry()
