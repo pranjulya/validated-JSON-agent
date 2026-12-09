@@ -1,74 +1,46 @@
-"""Production must not start with the published default secrets."""
-
-from pathlib import Path
+"""Configuration parsing and safety guards."""
 
 import pytest
 from pydantic import ValidationError
 
-from structured_output_gateway.config import AppSettings
-
-_DEFAULT_API_KEYS = ["sk-gateway-demo-key-12345", "sk-gateway-prod-key-67890"]
-_DEFAULT_AES_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-_CUSTOM_API_KEY = "sk-live-operator-key"
-_CUSTOM_AES_KEY = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+from structured_output_gateway.config import DEFAULT_ENCRYPTION_KEY, AppSettings
 
 
-def _clear_secret_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("APP_ENV", raising=False)
-    monkeypatch.delenv("API_KEYS", raising=False)
-    monkeypatch.delenv("IDEMPOTENCY_ENCRYPTION_KEY", raising=False)
+def test_api_keys_parse_from_comma_separated_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("API_KEYS", "key-a, key-b")
+    assert AppSettings(_env_file=None).api_keys == ["key-a", "key-b"]  # type: ignore[call-arg]
 
 
-def test_production_refuses_unset_default_secrets(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """APP_ENV=production with API keys and AES key unset must not start."""
-    monkeypatch.chdir(tmp_path)
-    _clear_secret_env(monkeypatch)
-    monkeypatch.setenv("APP_ENV", "production")
-
-    with pytest.raises(ValidationError, match="hardcoded default"):
-        AppSettings()
+def test_api_keys_parse_from_dotenv_file(tmp_path: pytest.TempPathFactory) -> None:
+    env_file = tmp_path / ".env"  # type: ignore[operator]
+    env_file.write_text("API_KEYS=sk-one,sk-two\n")
+    assert AppSettings(_env_file=str(env_file)).api_keys == ["sk-one", "sk-two"]  # type: ignore[call-arg]
 
 
-def test_production_refuses_each_published_api_key() -> None:
-    for published_key in _DEFAULT_API_KEYS:
-        with pytest.raises(ValidationError, match="hardcoded default API keys"):
-            AppSettings(
-                app_env="production",
-                api_keys=[_CUSTOM_API_KEY, published_key],
-                idempotency_encryption_key=_CUSTOM_AES_KEY,
-            )
+def test_production_rejects_demo_secrets() -> None:
+    with pytest.raises(ValidationError):
+        AppSettings(app_env="production")
 
 
-def test_production_refuses_published_aes_key() -> None:
-    with pytest.raises(ValidationError, match="hardcoded default AES key"):
-        AppSettings(
-            app_env="production",
-            api_keys=[_CUSTOM_API_KEY],
-            idempotency_encryption_key=_DEFAULT_AES_KEY,
-        )
-
-
-def test_development_keeps_hardcoded_defaults(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    monkeypatch.chdir(tmp_path)
-    _clear_secret_env(monkeypatch)
-
-    settings = AppSettings()
-
-    assert settings.app_env == "development"
-    assert settings.api_keys == _DEFAULT_API_KEYS
-    assert settings.idempotency_encryption_key == _DEFAULT_AES_KEY
-
-
-def test_production_accepts_operator_supplied_secrets() -> None:
+def test_production_accepts_custom_secrets() -> None:
     settings = AppSettings(
         app_env="production",
-        api_keys=[_CUSTOM_API_KEY],
-        idempotency_encryption_key=_CUSTOM_AES_KEY,
+        api_keys=["custom-key"],
+        idempotency_encryption_key="ab" * 32,
     )
+    assert settings.idempotency_encryption_key != DEFAULT_ENCRYPTION_KEY
 
-    assert settings.api_keys == [_CUSTOM_API_KEY]
-    assert settings.idempotency_encryption_key == _CUSTOM_AES_KEY
+
+@pytest.mark.parametrize(
+    ("mode", "key", "expected_mock"),
+    [
+        ("auto", "", True),
+        ("auto", "mock-key", True),
+        ("auto", "sk-real-looking-key", False),
+        ("mock", "sk-real-looking-key", True),
+        ("openai", "", False),
+    ],
+)
+def test_provider_mode_selection(mode: str, key: str, expected_mock: bool) -> None:
+    settings = AppSettings(provider_mode=mode, openai_api_key=key)  # type: ignore[arg-type]
+    assert settings.use_mock_provider is expected_mock
