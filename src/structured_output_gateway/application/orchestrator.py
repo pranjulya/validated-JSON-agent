@@ -31,6 +31,11 @@ from structured_output_gateway.ports.provider import (
 from structured_output_gateway.ports.repository import AttemptRecord, GenerationRepositoryPort
 from structured_output_gateway.ports.telemetry import NoOpTelemetry, TelemetryPort
 
+# Finish reasons that mean the provider cut the output off at the token cap.
+# OpenAI-compatible adapters report this as "length". A truncated payload can
+# still be syntactically valid JSON, so it must not be trusted as success.
+_TRUNCATION_FINISH_REASONS = frozenset({"length"})
+
 
 class StructuredGenerationService:
     """Coordinates generation, multi-layer validation, reason-aware repair, and durable audit."""
@@ -42,12 +47,24 @@ class StructuredGenerationService:
         repository: GenerationRepositoryPort,
         clock: ClockPort | None = None,
         telemetry: TelemetryPort | None = None,
+        deadline_seconds: float = 60.0,
+        max_validation_repairs: int = 2,
+        max_total_provider_calls: int = 5,
     ) -> None:
         self._registry = registry
         self._provider = provider
         self._repository = repository
         self._clock = clock or SystemClock()
         self._telemetry = telemetry or NoOpTelemetry()
+        self._deadline_seconds = deadline_seconds
+        self._max_validation_repairs = max_validation_repairs
+        self._max_total_provider_calls = max_total_provider_calls
+
+    def _record_issues(self, command: GenerationCommand, issues: list[ValidationIssue]) -> None:
+        for issue in issues:
+            self._telemetry.record_validation_failure_metric(
+                command.schema_name, command.schema_version, issue.layer, issue.code
+            )
 
     async def execute(self, command: GenerationCommand) -> GenerationResult:
         """Execute end-to-end structured generation workflow."""
@@ -71,7 +88,12 @@ class StructuredGenerationService:
             ) from err
 
         # 4. Initialize budgets and loop state
-        budget = RetryBudget(start_time=start_time)
+        budget = RetryBudget(
+            start_time=start_time,
+            deadline_seconds=self._deadline_seconds,
+            max_validation_repairs=self._max_validation_repairs,
+            max_total_provider_calls=self._max_total_provider_calls,
+        )
         progress_detector = NoProgressDetector()
 
         total_input_tokens = 0
@@ -127,6 +149,12 @@ class StructuredGenerationService:
             provider_calls += 1
             budget.record_provider_call()
             provider_resp: ProviderResponse = await self._provider.generate(provider_req)
+            self._telemetry.record_provider_call_metric(
+                command.provider_alias,
+                command.model_alias,
+                "success" if provider_resp.success else str(provider_resp.failure_code),
+                provider_resp.usage.latency_ms,
+            )
 
             if provider_resp.usage.input_tokens:
                 total_input_tokens += provider_resp.usage.input_tokens
@@ -156,20 +184,43 @@ class StructuredGenerationService:
                 json.dumps(provider_resp.parsed_json) if provider_resp.parsed_json else ""
             )
 
-            # Step A: Strict JSON Parsing
+            # Step A: Strict JSON Parsing.
+            # A token-cap stop is a failure even when the text parses: the model
+            # may have closed the object early. Repair it like other parse defects.
             parsed_data: dict[str, Any] | None = None
             parse_issues: list[ValidationIssue] = []
-            try:
-                parsed_data = ResponseParser.parse(
-                    raw_text=provider_resp.raw_text,
-                    pre_parsed=provider_resp.parsed_json,
-                )
-            except GatewayError as err:
-                parse_issues = err.details
+            finish_reason = (provider_resp.finish_reason or "").strip().lower()
+            if finish_reason in _TRUNCATION_FINISH_REASONS:
+                parse_issues = [
+                    ValidationIssue(
+                        code="TRUNCATED_OUTPUT",
+                        message=(
+                            "Provider output hit the token limit and was truncated. "
+                            "Emit one complete JSON object."
+                        ),
+                        repairable=True,
+                        layer="PARSE",
+                    )
+                ]
                 last_failure_code = FailureCode.JSON_PARSE_ERROR
+            else:
+                try:
+                    parsed_data = ResponseParser.parse(
+                        raw_text=provider_resp.raw_text,
+                        pre_parsed=provider_resp.parsed_json,
+                    )
+                except GatewayError as err:
+                    parse_issues = err.details
+                    last_failure_code = FailureCode.JSON_PARSE_ERROR
+                except Exception:
+                    # Parse bugs must not leave the audit row RECEIVED.
+                    last_failure_code = FailureCode.INTERNAL_ERROR
+                    last_issues = []
+                    break
 
             if parse_issues:
                 last_issues = parse_issues
+                self._record_issues(command, last_issues)
                 progress_ok = progress_detector.check_and_record(
                     None, prior_output_str, last_issues
                 )
@@ -219,9 +270,14 @@ class StructuredGenerationService:
                             layer="SCHEMA",
                         )
                     )
+            except Exception:
+                last_failure_code = FailureCode.INTERNAL_ERROR
+                last_issues = []
+                break
 
             if schema_issues:
                 last_issues = schema_issues
+                self._record_issues(command, last_issues)
                 progress_ok = progress_detector.check_and_record(
                     parsed_data, prior_output_str, last_issues
                 )
@@ -254,11 +310,17 @@ class StructuredGenerationService:
             assert validated_model is not None
 
             # Step C: Mechanical Business Validation
-            business_issues = schema_def.business_validator.validate(
-                validated_model, command.input_text
-            )
+            try:
+                business_issues = schema_def.business_validator.validate(
+                    validated_model, command.input_text
+                )
+            except Exception:
+                last_failure_code = FailureCode.INTERNAL_ERROR
+                last_issues = []
+                break
             if business_issues:
                 last_issues = business_issues
+                self._record_issues(command, last_issues)
                 last_failure_code = FailureCode.BUSINESS_VALIDATION_ERROR
                 progress_ok = progress_detector.check_and_record(
                     parsed_data, prior_output_str, last_issues
@@ -334,6 +396,17 @@ class StructuredGenerationService:
                     message="Failed to persist generation success record to audit database.",
                 )
 
+            self._telemetry.record_request_metric(
+                command.schema_name,
+                command.schema_version,
+                "success",
+                final_usage.latency_ms,
+            )
+            if validation_retries:
+                self._telemetry.record_repair_metric(
+                    command.schema_name, command.schema_version, "repaired"
+                )
+
             # Return canonical serialization from validated Pydantic model
             return GenerationResult(
                 request_id=request_id,
@@ -368,6 +441,14 @@ class StructuredGenerationService:
             )
             else last_failure_code
         )
+
+        self._telemetry.record_request_metric(
+            command.schema_name, command.schema_version, "failure", final_usage.latency_ms
+        )
+        if validation_retries:
+            self._telemetry.record_repair_metric(
+                command.schema_name, command.schema_version, "exhausted"
+            )
 
         try:
             await self._repository.complete_failure(
