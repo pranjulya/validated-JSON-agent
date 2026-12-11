@@ -27,6 +27,8 @@ class AppSettings(BaseSettings):
     port: int = Field(default=8000)
 
     # Authentication & Security
+    # NoDecode: pydantic-settings JSON-decodes list fields before validators run.
+    # .env.example and docker-compose.yml set a comma-separated string, not a JSON array.
     api_keys: Annotated[list[str], NoDecode] = Field(
         default_factory=lambda: list(DEFAULT_API_KEYS),
         description="Allowlist of valid static Bearer API keys",

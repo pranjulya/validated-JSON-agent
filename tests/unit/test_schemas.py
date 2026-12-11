@@ -1,10 +1,13 @@
 """Unit tests for authoritative Pydantic v2 domain schemas."""
 
+import re
 from datetime import date
+from typing import Any
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
+from structured_output_gateway.domain.schema_projection import SchemaProjector
 from structured_output_gateway.domain.schemas import (
     CustomerProfileV1,
     InvoiceExtractionV1,
@@ -44,6 +47,113 @@ class TestCustomerProfileV1:
             CustomerProfileV1.model_validate(
                 {"name": "Frank", "email": "frank@test.com", "extra_field": "disallowed"}
             )
+
+
+def _invoice_payload(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "invoice_number": "INV",
+        "invoice_date": "2026-08-14",
+        "currency": "USD",
+        "line_items": [
+            {
+                "description": "X",
+                "quantity": "1",
+                "unit_price": "1.00",
+                "line_total": "1.00",
+            }
+        ],
+        "subtotal": "1.00",
+        "tax": "0.00",
+        "total": "1.00",
+    }
+    payload.update(overrides)
+    return payload
+
+
+class TestSubmittedValuesAreNotCoercedOrRewritten:
+    """Validated output must be the values the model sent."""
+
+    def test_rejects_type_coercion_and_value_rewrites(self) -> None:
+        accepted: list[str] = []
+
+        def expect_rejected(label: str, model: type[BaseModel], payload: dict[str, Any]) -> None:
+            try:
+                dumped = model.model_validate(payload).model_dump(mode="json")
+            except ValidationError:
+                return
+            accepted.append(f"{label}: {dumped}")
+
+        expect_rejected(
+            "bool age and display-name email",
+            CustomerProfileV1,
+            {"name": "Ann", "email": "Evil <victim@corp.com>", "age": True},
+        )
+        expect_rejected(
+            "numeric string age",
+            CustomerProfileV1,
+            {"name": "Ann", "email": "ann@example.com", "age": "30"},
+        )
+        expect_rejected(
+            "padded numeric string age",
+            CustomerProfileV1,
+            {"name": "Ann", "email": "ann@example.com", "age": " 30 "},
+        )
+        expect_rejected(
+            "false age",
+            CustomerProfileV1,
+            {"name": "Ann", "email": "ann@example.com", "age": False},
+        )
+        expect_rejected(
+            "float age",
+            CustomerProfileV1,
+            {"name": "Ann", "email": "ann@example.com", "age": 30.0},
+        )
+        expect_rejected(
+            "domain-case email rewrite",
+            CustomerProfileV1,
+            {"name": "Ann", "email": "Ann@Example.COM", "age": 30},
+        )
+        expect_rejected(
+            "padded email",
+            CustomerProfileV1,
+            {"name": "Ann", "email": " ann@example.com ", "age": 30},
+        )
+        expect_rejected(
+            "datetime invoice_date",
+            InvoiceExtractionV1,
+            _invoice_payload(invoice_date="2026-08-14T00:00:00"),
+        )
+        expect_rejected(
+            "lowercase currency",
+            InvoiceExtractionV1,
+            _invoice_payload(currency="usd"),
+        )
+        expect_rejected(
+            "impossible calendar date",
+            InvoiceExtractionV1,
+            _invoice_payload(invoice_date="2026-02-31"),
+        )
+        expect_rejected(
+            "non-leap day",
+            InvoiceExtractionV1,
+            _invoice_payload(invoice_date="2026-02-29"),
+        )
+        assert accepted == []
+
+        profile = {"name": "Ann", "email": "Ann@example.com", "age": 30}
+        assert CustomerProfileV1.model_validate(profile).model_dump(mode="json") == profile
+        profile_without_age = {"name": "Ann", "email": "ann@example.com", "age": None}
+        assert (
+            CustomerProfileV1.model_validate(profile_without_age).model_dump(mode="json")
+            == profile_without_age
+        )
+        invoice = _invoice_payload()
+        assert InvoiceExtractionV1.model_validate(invoice).model_dump(mode="json") == invoice
+        leap_day = _invoice_payload(invoice_date="2024-02-29")
+        assert (
+            InvoiceExtractionV1.model_validate(leap_day).model_dump(mode="json")["invoice_date"]
+            == "2024-02-29"
+        )
 
 
 class TestInvoiceExtractionV1:
@@ -104,6 +214,50 @@ class TestInvoiceExtractionV1:
                 unit_price="10.00",
                 line_total="12.35",
             )
+
+    def test_long_decimal_rejected_and_pattern_published(self) -> None:
+        schema = InvoiceExtractionV1.model_json_schema()
+        line_items = schema["$defs"]["InvoiceLineItemV1"]["properties"]
+        quantity_pattern = line_items["quantity"]["pattern"]
+        money_pattern = schema["properties"]["subtotal"]["pattern"]
+        assert line_items["unit_price"]["pattern"] == money_pattern
+        assert line_items["line_total"]["pattern"] == money_pattern
+        assert schema["properties"]["tax"]["pattern"] == money_pattern
+        assert schema["properties"]["total"]["pattern"] == money_pattern
+
+        quantity_re = re.compile(quantity_pattern)
+        money_re = re.compile(money_pattern)
+        assert quantity_re.fullmatch("9" * 20)
+        assert quantity_re.fullmatch("9" * 17 + ".999")
+        assert quantity_re.fullmatch("9" * 21) is None
+        assert quantity_re.fullmatch("9" * 28) is None
+        assert money_re.fullmatch("0.00")
+        assert money_re.fullmatch("9" * 20)
+        assert money_re.fullmatch("9" * 18 + ".99")
+        assert money_re.fullmatch("9" * 19 + ".99") is None
+        assert money_re.fullmatch("9" * 28) is None
+
+        provider = SchemaProjector.generate_provider_schema(
+            InvoiceExtractionV1, "invoice_extraction"
+        )
+        projected_quantity = provider["schema"]["$defs"]["InvoiceLineItemV1"]["properties"][
+            "quantity"
+        ]["pattern"]
+        assert projected_quantity == quantity_pattern
+
+        with pytest.raises(ValidationError):
+            InvoiceLineItemV1(
+                description="Item",
+                quantity="9" * 28,
+                unit_price="1.00",
+                line_total="1.00",
+            )
+        InvoiceLineItemV1(
+            description="Item",
+            quantity="9" * 20,
+            unit_price="1.00",
+            line_total="9" * 20,
+        )
 
 
 class TestSupportTicketV1:

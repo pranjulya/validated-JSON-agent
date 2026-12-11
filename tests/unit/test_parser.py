@@ -49,3 +49,64 @@ def test_parse_rejects_non_json_constants(raw: str) -> None:
     with pytest.raises(GatewayError) as exc_info:
         ResponseParser.parse(raw)
     assert exc_info.value.code == FailureCode.JSON_PARSE_ERROR
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"name":"Ann","email":"bad@x.com","email":"a@b.co","age":200,"age":30}',
+        '{"outer":{"age":1,"age":2}}',
+        '{"items":[{"id":1,"id":2}]}',
+    ],
+)
+def test_parse_rejects_duplicate_object_keys(raw: str) -> None:
+    with pytest.raises(GatewayError) as exc_info:
+        ResponseParser.parse(raw)
+    assert exc_info.value.code == FailureCode.JSON_PARSE_ERROR
+    assert exc_info.value.details[0].code == "DUPLICATE_KEY"
+
+
+def test_parse_deeply_nested_json_raises_json_error() -> None:
+    # Past the interpreter recursion limit. Must be a validation error, not RecursionError.
+    raw = '{"a":' * 20_000 + "1" + "}" * 20_000
+    with pytest.raises(GatewayError) as exc_info:
+        ResponseParser.parse(raw)
+    assert exc_info.value.code == FailureCode.JSON_PARSE_ERROR
+    assert exc_info.value.details[0].code == "NESTING_TOO_DEEP"
+
+
+def test_parse_accepts_json_at_nesting_limit() -> None:
+    raw = '{"a":' * 64 + "1" + "}" * 64
+    parsed = ResponseParser.parse(raw)
+    assert isinstance(parsed, dict)
+
+
+def test_parse_rejects_nesting_past_depth_limit() -> None:
+    raw = '{"a":' * 65 + "1" + "}" * 65
+    with pytest.raises(GatewayError) as exc_info:
+        ResponseParser.parse(raw)
+    assert exc_info.value.code == FailureCode.JSON_PARSE_ERROR
+    assert exc_info.value.details[0].code == "NESTING_TOO_DEEP"
+
+
+def test_parse_does_not_count_braces_inside_strings() -> None:
+    raw = '{"note": "' + ("{" * 80) + '"}'
+    assert ResponseParser.parse(raw) == {"note": "{" * 80}
+
+
+def test_parse_rejects_output_larger_than_one_mebibyte() -> None:
+    raw = '{"n":"' + ("x" * (1024 * 1024)) + '"}'
+    with pytest.raises(GatewayError) as exc_info:
+        ResponseParser.parse(raw)
+    assert exc_info.value.code == FailureCode.JSON_PARSE_ERROR
+    assert exc_info.value.details[0].code == "OUTPUT_TOO_LARGE"
+
+
+def test_parse_maps_recursion_error_to_json_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _boom(*_args: object, **_kwargs: object) -> object:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr("structured_output_gateway.application.parser.json.loads", _boom)
+    with pytest.raises(GatewayError) as exc_info:
+        ResponseParser.parse('{"a": 1}')
+    assert exc_info.value.code == FailureCode.JSON_PARSE_ERROR

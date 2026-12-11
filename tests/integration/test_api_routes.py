@@ -41,6 +41,22 @@ async def test_health_ready_endpoint(async_client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
+async def test_health_ready_reports_in_memory_backend_honestly(
+    async_client: AsyncClient,
+) -> None:
+    # Tests override persistence with the in-memory repository. Readiness
+    # must name that backend instead of claiming a database connection.
+    assert isinstance(get_repository(), InMemoryGenerationRepository)
+
+    resp = await async_client.get("/health/ready")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["status"] == "ready"
+    assert data["schemas_loaded"] >= 3
+    assert data["database"] == "in_memory"
+
+
+@pytest.mark.asyncio
 async def test_schemas_discovery_unauthorized_without_token(async_client: AsyncClient) -> None:
     resp = await async_client.get("/v1/schemas")
     assert resp.status_code == 401
@@ -100,6 +116,35 @@ async def test_generation_success(
     assert data["status"] == "success"
     assert data["data"]["name"] == "Bruce Wayne"
     assert data["data"]["email"] == "bruce@wayne.com"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "schema_name,schema_version",
+    [
+        ("   ", "1"),
+        ("customer_profile", "0"),
+        ("customer_profile", "not-a-version"),
+    ],
+)
+async def test_generation_rejects_invalid_schema_identifiers(
+    async_client: AsyncClient,
+    auth_headers: dict[str, str],
+    schema_name: str,
+    schema_version: str,
+) -> None:
+    resp = await async_client.post(
+        "/v1/generations",
+        headers=auth_headers,
+        json={
+            "schema_name": schema_name,
+            "schema_version": schema_version,
+            "input": "A valid non-empty input.",
+        },
+    )
+
+    assert resp.status_code == 422
+    assert resp.json()["error"]["code"] == "REQUEST_VALIDATION_ERROR"
 
 
 @pytest.mark.asyncio

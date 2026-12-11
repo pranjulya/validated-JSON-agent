@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from cryptography.exceptions import InvalidTag
 from fastapi import APIRouter, Depends, Header, Request, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from structured_output_gateway.api.dependencies import (
     authenticate_client,
@@ -42,6 +42,22 @@ class GenerationRequestBody(BaseModel):
     input: str = Field(..., description="Untrusted raw source text for extraction")
     provider: str = Field(default="default", description="Configured provider alias")
     model: str = Field(default="default", description="Configured model alias")
+
+    @field_validator("schema_name")
+    @classmethod
+    def validate_schema_name(cls, value: str) -> str:
+        """Reject invalid schema names at the HTTP boundary."""
+        if not value.strip():
+            raise ValueError("Schema name cannot be empty or whitespace.")
+        return value
+
+    @field_validator("schema_version")
+    @classmethod
+    def validate_schema_version(cls, value: str) -> str:
+        """Reject versions that cannot form a valid SchemaKey."""
+        if not value.isdigit() or int(value) < 1:
+            raise ValueError("Schema version must be a positive integer string.")
+        return value
 
 
 @router.post("", status_code=status.HTTP_200_OK)
