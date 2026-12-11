@@ -23,7 +23,7 @@ This page describes the code on `main`. One open pull request, [#38](https://git
 
 This repo is a small gateway you can run on a laptop and read in an afternoon. The code is the lesson.
 
-* **Parse untrusted model text** into exactly one JSON object. Empty output, `NaN`, `Infinity`, a non-finite number such as `1e309`, a nesting depth past 64, and a non-object root are rejected. A leading markdown fence is stripped first (`src/structured_output_gateway/application/parser.py`). Duplicate object keys are still accepted. That is a bug. See [How validation works](#how-validation-works).
+* **Parse untrusted model text** into exactly one JSON object. Empty output, `NaN`, `Infinity`, a non-finite number such as `1e309`, a nesting depth past 64, duplicate object keys, and a non-object root are rejected. A leading markdown fence is stripped first (`src/structured_output_gateway/application/parser.py`). Duplicate keys are `JSON_PARSE_ERROR` / `DUPLICATE_KEY`. That rejection depends on pull request [#40](https://github.com/pranjulya/validated-JSON-agent/pull/40). See [How validation works](#how-validation-works).
 * **Use a Pydantic model as the contract**, then publish that model as JSON Schema for callers and as a provider-safe projection for OpenAI `response_format` (`domain/schemas/`, `domain/schema_projection.py`).
 * **Write business rules a schema cannot express.** Invoice money is checked with `Decimal` (line total, subtotal, and total, with a `0.01` tolerance). A `security` support ticket must be `high` or `urgent` (`domain/validators/`).
 * **Repair inside a budget, then stop.** A failed check is sent back as issue codes. The loop stops after the configured repair budget, when the same failure signature repeats, when the deadline passes, or when the provider-call cap is hit (`application/orchestrator.py`, `domain/policies.py`). A completion whose `finish_reason` is `length` is treated as truncated and is not returned as success.
@@ -237,10 +237,11 @@ The parser (`application/parser.py`):
 * rejects provider text larger than 1 MiB (`OUTPUT_TOO_LARGE`)
 * rejects object or array nesting deeper than 64 (`NESTING_TOO_DEEP`). Braces inside strings are not counted
 * rejects the tokens `NaN`, `Infinity`, and `-Infinity`, and a number that overflows to a non-finite float such as `1e309` (`MALFORMED_JSON_SYNTAX`)
+* rejects duplicate object keys at any depth (`JSON_PARSE_ERROR`, detail code `DUPLICATE_KEY`). `{"a": 1, "a": 2}` does not parse
 * requires the root to be an object (`INVALID_ROOT_TYPE` for an array or a scalar)
 * surfaces other `json.loads` failures as `MALFORMED_JSON_SYNTAX`
 
-Duplicate object keys are still accepted. `{"a": 1, "a": 2}` parses as `{"a": 2}`: the last value wins. Pull request #17 merged a rejection for this, and that check is not in `parser.py` on this tree. Later parser edits dropped it. Treat the acceptance as a bug. Do not rely on duplicate keys being rejected.
+Duplicate object keys are rejected. A repeated name in the root object, in a nested object, or in an object inside an array is `JSON_PARSE_ERROR` with detail code `DUPLICATE_KEY`. This depends on pull request [#40](https://github.com/pranjulya/validated-JSON-agent/pull/40), which restores the `object_pairs_hook` check from pull request #17.
 
 The parser does not read `finish_reason`. The orchestrator does. A completion whose `finish_reason` is `length` is a truncated attempt (`TRUNCATED_OUTPUT`), even when the text is still valid JSON. That attempt is not returned as success. A later repair whose `finish_reason` is `stop` can still succeed.
 
@@ -545,7 +546,7 @@ mypy src tests
 
 | File | What it locks in |
 | :--- | :--- |
-| `tests/unit/test_parser.py` | one object, fence stripping, empty input, bad syntax, array root, `NaN` / `Infinity`, overflow to a non-finite float, nesting depth, the 1 MiB cap, and a pre-parsed dict revalidated. It does not reject duplicate keys |
+| `tests/unit/test_parser.py` | one object, fence stripping, empty input, bad syntax, array root, `NaN` / `Infinity`, overflow to a non-finite float, nesting depth, the 1 MiB cap, a pre-parsed dict revalidated, and duplicate object keys rejected as `DUPLICATE_KEY`. The duplicate-key case depends on pull request [#40](https://github.com/pranjulya/validated-JSON-agent/pull/40) |
 | `tests/unit/test_schemas.py` | field bounds, `StrictInt` age, and values the models must not coerce or rewrite |
 | `tests/unit/test_validators.py` | invoice arithmetic, amounts outside the decimal range, and the security-ticket priority rule |
 | `tests/unit/test_policies.py` | repair budget and the repeated-signature stop |
