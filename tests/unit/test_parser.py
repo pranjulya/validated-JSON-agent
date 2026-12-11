@@ -51,6 +51,21 @@ def test_parse_rejects_non_json_constants(raw: str) -> None:
     assert exc_info.value.code == FailureCode.JSON_PARSE_ERROR
 
 
+@pytest.mark.parametrize(
+    "raw",
+    [
+        '{"name":"Ann","email":"bad@x.com","email":"a@b.co","age":200,"age":30}',
+        '{"outer":{"age":1,"age":2}}',
+        '{"items":[{"id":1,"id":2}]}',
+    ],
+)
+def test_parse_rejects_duplicate_object_keys(raw: str) -> None:
+    with pytest.raises(GatewayError) as exc_info:
+        ResponseParser.parse(raw)
+    assert exc_info.value.code == FailureCode.JSON_PARSE_ERROR
+    assert exc_info.value.details[0].code == "DUPLICATE_KEY"
+
+
 def test_parse_deeply_nested_json_raises_json_error() -> None:
     # Past the interpreter recursion limit. Must be a validation error, not RecursionError.
     raw = '{"a":' * 20_000 + "1" + "}" * 20_000
