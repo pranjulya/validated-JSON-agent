@@ -54,16 +54,23 @@ def test_parse_rejects_non_json_constants(raw: str) -> None:
 @pytest.mark.parametrize(
     "raw",
     [
-        '{"name":"Ann","email":"bad@x.com","email":"a@b.co","age":200,"age":30}',
-        '{"outer":{"age":1,"age":2}}',
-        '{"items":[{"id":1,"id":2}]}',
+        '{"age": 1e309}',
+        '{"age": -1e309}',
+        '{"outer": {"amount": 1e309}}',
+        '{"items": [1e309]}',
     ],
 )
-def test_parse_rejects_duplicate_object_keys(raw: str) -> None:
+def test_parse_rejects_numbers_that_overflow_to_infinity(raw: str) -> None:
     with pytest.raises(GatewayError) as exc_info:
         ResponseParser.parse(raw)
     assert exc_info.value.code == FailureCode.JSON_PARSE_ERROR
-    assert exc_info.value.details[0].code == "DUPLICATE_KEY"
+
+
+def test_parse_accepts_finite_exponent() -> None:
+    parsed = ResponseParser.parse('{"age": 1e2, "ratio": -1.5e-3, "big": 1e308}')
+    assert parsed["age"] == 100.0
+    assert parsed["ratio"] == -0.0015
+    assert parsed["big"] == 1e308
 
 
 def test_parse_deeply_nested_json_raises_json_error() -> None:

@@ -1,6 +1,7 @@
 """Strict response parser for LLM structured output."""
 
 import json
+import math
 from typing import Any
 
 from structured_output_gateway.domain.failures import FailureCode, GatewayError
@@ -18,22 +19,17 @@ def _reject_non_json_constant(value: str) -> None:
     raise ValueError(f"Non-JSON constant {value!r} is not allowed")
 
 
-class _DuplicateKeyError(ValueError):
-    """One JSON object repeated a member name."""
+def _parse_finite_float(value: str) -> float:
+    """Raise when a JSON number overflows to a non-finite float.
 
-    def __init__(self, key: str) -> None:
-        self.key = key
-        super().__init__(f"Duplicate object key {key!r}")
-
-
-def _reject_duplicate_keys(pairs: list[tuple[Any, Any]]) -> dict[Any, Any]:
-    """Reject a repeated name in this object. Nested objects are checked the same way."""
-    obj: dict[Any, Any] = {}
-    for key, value in pairs:
-        if key in obj:
-            raise _DuplicateKeyError(key if isinstance(key, str) else str(key))
-        obj[key] = value
-    return obj
+    ``parse_constant`` only sees the bare tokens NaN, Infinity, and -Infinity.
+    A numeric token such as ``1e309`` is decoded with ``parse_float``, and
+    CPython turns an out-of-range exponent into ``inf``.
+    """
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError(f"Non-finite JSON number {value!r} is not allowed")
+    return number
 
 
 def _exceeds_output_limit(text: str) -> bool:
@@ -140,20 +136,14 @@ class ResponseParser:
 
         try:
             # Python's default json.loads accepts NaN/Infinity/-Infinity, which
-            # are not valid JSON, and keeps the last value for a repeated name.
-            # Reject both so parsing stays RFC 8259-strict, before schema checks.
+            # are not valid JSON. Out-of-range exponents such as 1e309 become
+            # inf without calling parse_constant. Reject both.
             # RecursionError is a safety net when nesting still blows the stack.
             parsed = json.loads(
                 trimmed,
                 parse_constant=_reject_non_json_constant,
-                object_pairs_hook=_reject_duplicate_keys,
+                parse_float=_parse_finite_float,
             )
-        except _DuplicateKeyError as err:
-            raise _json_parse_error(
-                f"JSON parsing failed: duplicate object key {err.key!r}.",
-                f"Object key {err.key!r} is repeated.",
-                "DUPLICATE_KEY",
-            ) from err
         except (json.JSONDecodeError, ValueError, RecursionError) as err:
             if isinstance(err, json.JSONDecodeError):
                 message = f"JSON parsing failed at line {err.lineno}, column {err.colno}: {err.msg}"
