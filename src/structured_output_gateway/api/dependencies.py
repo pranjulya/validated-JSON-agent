@@ -1,5 +1,6 @@
 """FastAPI dependency injection providers."""
 
+import hashlib
 import hmac
 
 from fastapi import Header
@@ -122,5 +123,9 @@ async def authenticate_client(
             message="Provided API key is not authorized.",
         )
 
-    # Return client identifier
-    return f"client_{token[:8]}"
+    # Full-key HMAC. An 8-character prefix collides (both default keys are "sk-gatew").
+    return hmac.new(
+        _settings.idempotency_encryption_key.encode("utf-8"),
+        token.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()

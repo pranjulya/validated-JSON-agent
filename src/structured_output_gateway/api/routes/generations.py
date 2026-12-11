@@ -5,9 +5,10 @@ import json
 import uuid
 from datetime import UTC, datetime, timedelta
 
+from cryptography.exceptions import InvalidTag
 from fastapi import APIRouter, Depends, Header, Request, status
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from structured_output_gateway.api.dependencies import (
     authenticate_client,
@@ -22,7 +23,10 @@ from structured_output_gateway.config import AppSettings
 from structured_output_gateway.domain.failures import FailureCode, GatewayError
 from structured_output_gateway.domain.registry import SchemaRegistry
 from structured_output_gateway.domain.types import GenerationCommand
-from structured_output_gateway.infrastructure.persistence.encryption import PayloadEncryptor
+from structured_output_gateway.infrastructure.persistence.encryption import (
+    PayloadEncryptor,
+    build_idempotency_aad,
+)
 from structured_output_gateway.ports.provider import LLMProviderPort
 from structured_output_gateway.ports.repository import GenerationRepositoryPort, IdempotencyRecord
 from structured_output_gateway.ports.telemetry import TelemetryPort
@@ -38,6 +42,22 @@ class GenerationRequestBody(BaseModel):
     input: str = Field(..., description="Untrusted raw source text for extraction")
     provider: str = Field(default="default", description="Configured provider alias")
     model: str = Field(default="default", description="Configured model alias")
+
+    @field_validator("schema_name")
+    @classmethod
+    def validate_schema_name(cls, value: str) -> str:
+        """Reject invalid schema names at the HTTP boundary."""
+        if not value.strip():
+            raise ValueError("Schema name cannot be empty or whitespace.")
+        return value
+
+    @field_validator("schema_version")
+    @classmethod
+    def validate_schema_version(cls, value: str) -> str:
+        """Reject versions that cannot form a valid SchemaKey."""
+        if not value.isdigit() or int(value) < 1:
+            raise ValueError("Schema version must be a positive integer string.")
+        return value
 
 
 @router.post("", status_code=status.HTTP_200_OK)
@@ -77,6 +97,7 @@ async def generate_structured_output(
         json.dumps(body.model_dump(), sort_keys=True).encode("utf-8")
     ).hexdigest()
 
+    idempotency_key_hash: str | None = None
     if idempotency_key:
         idempotency_key_hash = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
         existing_record = await repository.get_idempotency_record(client_id, idempotency_key_hash)
@@ -88,7 +109,14 @@ async def generate_structured_output(
                     message="Idempotency key was reused with a different request payload.",
                 )
             if existing_record.encrypted_response:
-                cached_json_str = encryptor.decrypt(existing_record.encrypted_response)
+                aad = build_idempotency_aad(client_id, idempotency_key_hash, req_hash)
+                try:
+                    cached_json_str = encryptor.decrypt(existing_record.encrypted_response, aad)
+                except InvalidTag as err:
+                    raise GatewayError(
+                        code=FailureCode.INTERNAL_ERROR,
+                        message="Cached idempotency payload could not be verified.",
+                    ) from err
                 cached_response = json.loads(cached_json_str)
                 return JSONResponse(
                     status_code=status.HTTP_200_OK,
@@ -137,9 +165,9 @@ async def generate_structured_output(
     }
 
     # Store idempotency record if key was provided
-    if idempotency_key:
-        idempotency_key_hash = hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
-        encrypted_str = encryptor.encrypt(json.dumps(response_payload))
+    if idempotency_key and idempotency_key_hash is not None:
+        aad = build_idempotency_aad(client_id, idempotency_key_hash, req_hash)
+        encrypted_str = encryptor.encrypt(json.dumps(response_payload), aad)
         await repository.save_idempotency_record(
             IdempotencyRecord(
                 client_id=client_id,
