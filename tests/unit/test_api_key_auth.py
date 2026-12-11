@@ -1,5 +1,6 @@
 """Regression tests for blank bearer tokens and API-key allowlist checks."""
 
+import hashlib
 import hmac
 
 import pytest
@@ -15,6 +16,15 @@ def _text(value: str | bytes) -> str:
     if isinstance(value, bytes):
         return value.decode("utf-8")
     return value
+
+
+def _client_id(token: str) -> str:
+    """Full-key HMAC, matching authenticate_client."""
+    return hmac.new(
+        deps._settings.idempotency_encryption_key.encode("utf-8"),
+        token.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
 
 
 def test_env_json_allowlist_rejects_blank_entry(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -82,7 +92,7 @@ async def test_match_compares_every_key_with_compare_digest(
     monkeypatch.setattr(hmac, "compare_digest", spy)
     client_id = await authenticate_client(authorization="Bearer sk-first-key-aaaa")
 
-    assert client_id == "client_sk-first"
+    assert client_id == _client_id("sk-first-key-aaaa")
     assert seen == [
         ("sk-first-key-aaaa", keys[0]),
         ("sk-first-key-aaaa", keys[1]),
@@ -111,7 +121,7 @@ async def test_empty_allowlist_rejects_after_one_dummy_compare(
 async def test_valid_bearer_token_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(deps._settings, "api_keys", ["sk-real-key"])
     client_id = await authenticate_client(authorization="Bearer sk-real-key")
-    assert client_id == "client_sk-real-"
+    assert client_id == _client_id("sk-real-key")
 
 
 async def test_unknown_bearer_token_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
