@@ -88,9 +88,27 @@ class ResponseParser:
 
     @staticmethod
     def parse(raw_text: str | None, pre_parsed: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Strictly parse input into a JSON dictionary object."""
-        if pre_parsed is not None and isinstance(pre_parsed, dict):
-            return pre_parsed
+        """Strictly parse input into a JSON dictionary object.
+
+        A provider payload is serialized and revalidated. ``allow_nan=False``
+        rejects NaN and Infinity before they can skip the strict parser.
+        """
+        if pre_parsed is not None:
+            try:
+                raw_text = json.dumps(pre_parsed, allow_nan=False)
+            except (TypeError, ValueError) as err:
+                raise GatewayError(
+                    code=FailureCode.JSON_PARSE_ERROR,
+                    message=f"JSON parsing failed: {err}",
+                    details=[
+                        ValidationIssue(
+                            code="MALFORMED_JSON_SYNTAX",
+                            message=str(err),
+                            repairable=True,
+                            layer="PARSE",
+                        )
+                    ],
+                ) from err
 
         if raw_text is not None and _exceeds_output_limit(raw_text):
             raise _json_parse_error(
