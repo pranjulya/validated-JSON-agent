@@ -1,8 +1,13 @@
 .PHONY: help install dev test lint format typecheck clean demo docker-build docker-up
 
+# Toolchain: uv 0.13 or newer, and any CPython that satisfies
+# requires-python in pyproject.toml (>=3.12). --allow-existing keeps an
+# existing .venv; do not pass --clear, which would wipe a student's packages.
+# Recipes use `. .venv/bin/activate` because `source` is not in POSIX sh.
+
 help:
 	@echo "Available commands:"
-	@echo "  make install     - Install project dependencies using uv"
+	@echo "  make install     - Create .venv if needed and install dependencies with uv"
 	@echo "  make dev         - Run development server with reload"
 	@echo "  make test        - Run test suite with pytest and coverage"
 	@echo "  make lint        - Run Ruff lint checks"
@@ -12,7 +17,7 @@ help:
 	@echo "  make docker-up   - Run full stack using Docker Compose"
 
 install:
-	uv venv .venv --python 3.12
+	uv venv .venv --python '>=3.12' --allow-existing
 	. .venv/bin/activate && uv pip install -e ".[dev]"
 
 dev:

@@ -1,3 +1,7 @@
+> This is the original design spec for the Structured Output Gateway.
+> It may be out of date relative to the code in this repository.
+> Read docs/architecture.md and src/ for current behavior.
+
 # Project 03 — Reusable Structured Output Gateway
 
 > **Document role:** Root-level source of truth for product, architecture, implementation, testing, operations, and learning  
