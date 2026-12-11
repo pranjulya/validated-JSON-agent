@@ -178,6 +178,71 @@ async def test_generation_idempotency_replay(
     assert resp2.json()["data"]["name"] == "Clark Kent"
 
 
+def _counter_sample(text: str, name: str, labels: dict[str, str]) -> float | None:
+    """Return one Prometheus counter sample, or None when that series is absent."""
+    label_text = ",".join(f'{key}="{value}"' for key, value in sorted(labels.items()))
+    prefix = f"{name}{{{label_text}}} "
+    for line in text.splitlines():
+        if line.startswith(prefix):
+            return float(line[len(prefix) :].split()[0])
+    return None
+
+
+@pytest.mark.asyncio
+async def test_metrics_exposes_and_records_structured_generation_counters(
+    async_client: AsyncClient,
+    mock_provider: MockProvider,
+    auth_headers: dict[str, str],
+) -> None:
+    """/metrics must publish the gateway collectors and move them when a request is served."""
+    # Starlette redirects the mount path to /metrics/; the exposition is the target.
+    before = await async_client.get("/metrics", follow_redirects=True)
+    assert before.status_code == 200
+    assert "structured_generation_requests_total" in before.text
+    assert "structured_generation_provider_calls_total" in before.text
+    assert "structured_generation_validation_failures_total" in before.text
+    assert "structured_generation_repairs_total" in before.text
+    assert "structured_generation_latency_seconds" in before.text
+
+    success_labels = {"schema": "customer_profile", "status": "success", "version": "1"}
+    provider_labels = {"model": "default", "outcome": "success", "provider": "default"}
+    requests_before = (
+        _counter_sample(before.text, "structured_generation_requests_total", success_labels) or 0.0
+    )
+    provider_before = (
+        _counter_sample(before.text, "structured_generation_provider_calls_total", provider_labels)
+        or 0.0
+    )
+
+    mock_provider.queue_response(
+        ProviderResponse(
+            success=True,
+            raw_text='{"name": "Bruce Wayne", "email": "bruce@wayne.com", "age": 35}',
+        )
+    )
+    resp = await async_client.post(
+        "/v1/generations",
+        headers=auth_headers,
+        json={
+            "schema_name": "customer_profile",
+            "schema_version": "1",
+            "input": "Bruce Wayne is 35 years old, email bruce@wayne.com",
+        },
+    )
+    assert resp.status_code == 200
+
+    after = await async_client.get("/metrics", follow_redirects=True)
+    assert after.status_code == 200
+    requests_after = _counter_sample(
+        after.text, "structured_generation_requests_total", success_labels
+    )
+    provider_after = _counter_sample(
+        after.text, "structured_generation_provider_calls_total", provider_labels
+    )
+    assert requests_after == requests_before + 1.0
+    assert provider_after == provider_before + 1.0
+
+
 @pytest.mark.asyncio
 async def test_idempotency_not_shared_across_api_keys(
     async_client: AsyncClient,
