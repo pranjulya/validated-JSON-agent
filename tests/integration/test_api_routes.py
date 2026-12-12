@@ -6,7 +6,7 @@ import json
 import pytest
 from httpx import AsyncClient
 
-from structured_output_gateway.api.dependencies import get_settings
+from structured_output_gateway.api.dependencies import get_repository, get_settings
 from structured_output_gateway.api.routes.generations import GenerationRequestBody
 from structured_output_gateway.infrastructure.persistence.encryption import PayloadEncryptor
 from structured_output_gateway.infrastructure.persistence.repository import (
