@@ -1,11 +1,11 @@
-> This is the original design spec for the Structured Output Gateway.
-> It may be out of date relative to the code in this repository.
-> Read docs/architecture.md and src/ for current behavior.
+> This file is the original design spec for the Structured Output Gateway.
+> The implementation now exists in this repository. The sections below are kept as history and were not rewritten to match the code.
+> Where this file disagrees with the running service, follow README.md, docs/architecture.md, and src/.
 
 # Project 03 — Reusable Structured Output Gateway
 
-> **Document role:** Root-level source of truth for product, architecture, implementation, testing, operations, and learning  
-> **Status:** Approved design with V1 amendments (2026-08-18); implementation has not started  
+> **Document role:** Original design spec, kept as history. Not the source of truth for the code that shipped.  
+> **Status:** Approved design with V1 amendments (2026-08-18). Implementation now exists; this text was not updated to match it.  
 > **Initial stack:** Python 3.12+, FastAPI, Pydantic v2, PostgreSQL, SQLAlchemy 2, Alembic, pytest, Docker, OpenTelemetry, Prometheus-compatible metrics  
 > **V1 provider strategy:** One OpenAI-compatible structured-output adapter first; provider-neutral application interfaces from the start  
 > **V1 auth:** Static bearer API keys from environment or secret injection  
