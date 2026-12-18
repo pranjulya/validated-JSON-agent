@@ -2,7 +2,7 @@
 
 A FastAPI service that returns model JSON only after a strict parse, a Pydantic check, and a business-rule check have all passed.
 
-This page describes the code on `main`. One open pull request, [#38](https://github.com/pranjulya/validated-JSON-agent/pull/38), only adds a missing import in a readiness test. It does not change the behavior below.
+This page describes the code on `main`.
 
 [![CI](https://github.com/pranjulya/validated-JSON-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/pranjulya/validated-JSON-agent/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
@@ -23,7 +23,7 @@ This page describes the code on `main`. One open pull request, [#38](https://git
 
 This repo is a small gateway you can run on a laptop and read in an afternoon. The code is the lesson.
 
-* **Parse untrusted model text** into exactly one JSON object. Empty output, `NaN`, `Infinity`, a non-finite number such as `1e309`, a nesting depth past 64, duplicate object keys, and a non-object root are rejected. A leading markdown fence is stripped first (`src/structured_output_gateway/application/parser.py`). Duplicate keys are `JSON_PARSE_ERROR` / `DUPLICATE_KEY`. That rejection depends on pull request [#40](https://github.com/pranjulya/validated-JSON-agent/pull/40). See [How validation works](#how-validation-works).
+* **Parse untrusted model text** into exactly one JSON object. Empty output, `NaN`, `Infinity`, a non-finite number such as `1e309`, a nesting depth past 64, duplicate object keys, and a non-object root are rejected. A leading markdown fence is stripped first (`src/structured_output_gateway/application/parser.py`). Duplicate keys are `JSON_PARSE_ERROR` / `DUPLICATE_KEY`. See [How validation works](#how-validation-works).
 * **Use a Pydantic model as the contract**, then publish that model as JSON Schema for callers and as a provider-safe projection for OpenAI `response_format` (`domain/schemas/`, `domain/schema_projection.py`).
 * **Write business rules a schema cannot express.** Invoice money is checked with `Decimal` (line total, subtotal, and total, with a `0.01` tolerance). A `security` support ticket must be `high` or `urgent` (`domain/validators/`).
 * **Repair inside a budget, then stop.** A failed check is sent back as issue codes. The loop stops after the configured repair budget, when the same failure signature repeats, when the deadline passes, or when the provider-call cap is hit (`application/orchestrator.py`, `domain/policies.py`). A completion whose `finish_reason` is `length` is treated as truncated and is not returned as success.
@@ -241,7 +241,7 @@ The parser (`application/parser.py`):
 * requires the root to be an object (`INVALID_ROOT_TYPE` for an array or a scalar)
 * surfaces other `json.loads` failures as `MALFORMED_JSON_SYNTAX`
 
-Duplicate object keys are rejected. A repeated name in the root object, in a nested object, or in an object inside an array is `JSON_PARSE_ERROR` with detail code `DUPLICATE_KEY`. This depends on pull request [#40](https://github.com/pranjulya/validated-JSON-agent/pull/40), which restores the `object_pairs_hook` check from pull request #17.
+Duplicate object keys are rejected. A repeated name in the root object, in a nested object, or in an object inside an array is `JSON_PARSE_ERROR` with detail code `DUPLICATE_KEY`. The check is an `object_pairs_hook` on `json.loads` in `parser.py`.
 
 The parser does not read `finish_reason`. The orchestrator does. A completion whose `finish_reason` is `length` is a truncated attempt (`TRUNCATED_OUTPUT`), even when the text is still valid JSON. That attempt is not returned as success. A later repair whose `finish_reason` is `stop` can still succeed.
 
@@ -534,7 +534,7 @@ There is no `tests/fixtures/` directory. `docs/PLAN.md` is in this tree.
 
 ## Tests
 
-The suite does not call OpenAI and does not need Redis, Postgres, or an API key. SQL repository tests use SQLite. `pytest --collect-only` reports 123 tests. On this tree one of them errors until pull request #38 is merged: `test_health_ready_reports_in_memory_backend_honestly` calls `get_repository` and does not import it. That pull request adds the import and does not change the count. With the import, the same 123 tests pass. `make test` runs `pytest` with coverage. The coverage number is printed. Nothing fails the run because coverage is under a threshold. CI runs `ruff check`, `ruff format --check`, `mypy` (targets come from `pyproject.toml`: `src` and `tests`), and plain `pytest`, then imports the app with `.env.example` copied to `.env`, then `pip-audit`. There is no secret scan in `.github/workflows/ci.yml`.
+The suite does not call OpenAI and does not need Redis, Postgres, or an API key. SQL repository tests use SQLite. `pytest --collect-only` reports 126 tests, and all 126 pass. `make test` runs `pytest` with coverage. The coverage number is printed. Nothing fails the run because coverage is under a threshold. CI runs `ruff check`, `ruff format --check`, `mypy` (targets come from `pyproject.toml`: `src` and `tests`), and plain `pytest`, then imports the app with `.env.example` copied to `.env`, then `pip-audit`. There is no secret scan in `.github/workflows/ci.yml`.
 
 ```bash
 . .venv/bin/activate
@@ -546,7 +546,7 @@ mypy src tests
 
 | File | What it locks in |
 | :--- | :--- |
-| `tests/unit/test_parser.py` | one object, fence stripping, empty input, bad syntax, array root, `NaN` / `Infinity`, overflow to a non-finite float, nesting depth, the 1 MiB cap, a pre-parsed dict revalidated, and duplicate object keys rejected as `DUPLICATE_KEY`. The duplicate-key case depends on pull request [#40](https://github.com/pranjulya/validated-JSON-agent/pull/40) |
+| `tests/unit/test_parser.py` | one object, fence stripping, empty input, bad syntax, array root, `NaN` / `Infinity`, overflow to a non-finite float, nesting depth, the 1 MiB cap, a pre-parsed dict revalidated, and duplicate object keys rejected as `DUPLICATE_KEY` |
 | `tests/unit/test_schemas.py` | field bounds, `StrictInt` age, and values the models must not coerce or rewrite |
 | `tests/unit/test_validators.py` | invoice arithmetic, amounts outside the decimal range, and the security-ticket priority rule |
 | `tests/unit/test_policies.py` | repair budget and the repeated-signature stop |
@@ -601,6 +601,7 @@ The image without Compose uses SQLite at `/data/gateway.db` and listens on `0.0.
 
 ## Read next
 
+* [docs/explainer/index.html](docs/explainer/index.html) — an interactive page where you play the model. Pick a scenario or edit the replies, and watch the parse, schema, and business checks pass or fail, the repair prompt go back, and the loop stop. Open the file in a browser. It runs a JavaScript copy of the checks and calls no model.
 * [docs/architecture.md](docs/architecture.md) — trust layers and the metadata-only audit. Where it disagrees with this README, follow the code under `src/`.
 * [docs/decisions/](docs/decisions/) — ADRs for the choices behind the code. The code wins where an ADR describes a path this tree does not take.
 * [docs/PLAN.md](docs/PLAN.md) — a feature plan for later work. Its snapshot of the code is older than `main`. Follow `src/` where they disagree.
